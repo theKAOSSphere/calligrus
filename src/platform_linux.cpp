@@ -6,6 +6,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -76,8 +77,9 @@ void spawn_detached(const std::vector<std::string>& argv) {
 }
 
 // A file picker: zenity (GTK) or kdialog (KDE), whichever is installed. With neither,
-// say so on stderr (the user can still pass a path or drop a file on the window).
-std::optional<std::filesystem::path> pick_file(const char* title, const char* label, const char* patterns) {
+// say so on stderr unless `unavailable` is provided for a built-in fallback.
+std::optional<std::filesystem::path> pick_file(const char* title, const char* label, const char* patterns,
+                                               bool* unavailable = nullptr) {
     std::string out;
     int rc = run_capture({"zenity", "--file-selection", std::string("--title=") + title,
                           std::string("--file-filter=") + label + " | " + patterns, "--file-filter=All files | *"},
@@ -87,7 +89,8 @@ std::optional<std::filesystem::path> pick_file(const char* title, const char* la
         rc = run_capture({"kdialog", "--title", title, "--getopenfilename", ".", std::string(patterns) + "|" + label}, out);
     }
     if (rc == -1 || rc == 127) {
-        std::fprintf(stderr, "calligrus: no file dialog available (install zenity or kdialog); pass a path or drop a file on the window\n");
+        if (unavailable) *unavailable = true;
+        else std::fprintf(stderr, "calligrus: no file dialog available (install zenity or kdialog); pass a path or drop a file on the window\n");
         return std::nullopt;
     }
     while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
@@ -128,8 +131,8 @@ void print_cli(const std::string& line) {
 
 std::filesystem::path exe_dir() { return exe_path().parent_path(); }
 
-std::optional<std::filesystem::path> open_file_dialog(void*) {
-    return pick_file("Open", "Markdown / Org", "*.md *.markdown *.org *.txt");
+std::optional<std::filesystem::path> open_file_dialog(void*, bool* unavailable) {
+    return pick_file("Open", "Markdown / Org", "*.md *.markdown *.org *.txt", unavailable);
 }
 
 std::optional<std::filesystem::path> open_font_dialog(void*) {
@@ -230,5 +233,138 @@ static bool query_prefers_dark() {
 }
 
 void set_dark_title_bar(void*, bool) {}  // Windows only: the window manager draws the title bar here
+
+// --- application menu entry and icons (--register / --unregister) -------------------------------------------------
+
+namespace {
+
+namespace fs = std::filesystem;
+
+// $XDG_DATA_HOME when it is an absolute path, else ~/.local/share. Empty if neither is known.
+fs::path user_data_home() {
+    if (const char* x = std::getenv("XDG_DATA_HOME"); x && x[0] == '/') return x;
+    if (const char* h = std::getenv("HOME"); h && h[0]) return fs::path(h) / ".local/share";
+    return {};
+}
+
+// One program path as an argument of an Exec= line (Desktop Entry spec): wrapped in double quotes when it has a
+// reserved character, with " ` $ and \ escaped inside the quotes. The whole value then escapes \ as \\ and % as %%.
+std::string exec_argument(const std::string& program) {
+    const std::string_view reserved = " \t\"'\\><~|&;$*?#()`";
+    std::string quoted;
+    if (program.find_first_of(reserved) == std::string::npos) {
+        quoted = program;
+    } else {
+        quoted = "\"";
+        for (char c : program) {
+            if (c == '"' || c == '`' || c == '$' || c == '\\') quoted += '\\';
+            quoted += c;
+        }
+        quoted += '"';
+    }
+    std::string out;
+    for (char c : quoted) {
+        if (c == '\\') out += "\\\\";
+        else if (c == '%') out += "%%";
+        else out += c;
+    }
+    return out;
+}
+
+// The desktop entry text with its Exec= line replaced by `exec` (the other lines are kept as they are).
+std::string with_exec(std::string_view desktop, const std::string& exec) {
+    std::string out;
+    size_t pos = 0;
+    while (pos < desktop.size()) {
+        size_t end = desktop.find('\n', pos);
+        if (end == std::string_view::npos) end = desktop.size();
+        const std::string_view line = desktop.substr(pos, end - pos);
+        if (line.starts_with("Exec=")) {
+            out += "Exec=" + exec + "\n";
+        } else {
+            out += line;
+            if (end < desktop.size()) out += '\n';
+        }
+        pos = end + 1;
+    }
+    return out;
+}
+
+// Is this desktop entry calligrus's own: its first Exec= line starts a program named calligrus?
+bool is_our_entry(const std::string& text) {
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t end = text.find('\n', pos);
+        if (end == std::string::npos) end = text.size();
+        const std::string_view line(text.data() + pos, end - pos);
+        pos = end + 1;
+        if (!line.starts_with("Exec=")) continue;
+        const std::string_view value = line.substr(5);
+        std::string_view program;
+        if (value.starts_with('"')) {  // quoted: up to the closing quote (\" does not close it)
+            size_t i = 1;
+            while (i < value.size() && value[i] != '"') i += value[i] == '\\' ? 2 : 1;
+            program = value.substr(1, std::min(i, value.size()) - 1);
+        } else {
+            program = value.substr(0, value.find(' '));
+        }
+        const size_t slash = program.rfind('/');
+        const std::string_view name = slash == std::string_view::npos ? program : program.substr(slash + 1);
+        return name == "calligrus";
+    }
+    return false;
+}
+
+// Refreshes the desktop and icon caches where the tools exist (a missing tool is fine: the menu catches up later).
+void refresh_caches(const fs::path& home) {
+    std::string out;
+    run_and_capture({"update-desktop-database", (home / "applications").string()}, out);
+    if (fs::exists(home / "icons/hicolor")) run_and_capture({"gtk-update-icon-cache", "-q", "-t", "-f", (home / "icons/hicolor").string()}, out);
+}
+
+}  // namespace
+
+std::string register_desktop(const fs::path& exe, std::string_view desktop, const std::vector<DesktopFile>& files, std::string& message) {
+    const std::string program = exe.string();
+    if (program.empty()) return "cannot find the path of the program";
+    if (program.find('\n') != std::string::npos) return "the program's path has a line break";
+    const fs::path home = user_data_home();
+    if (home.empty()) return "neither HOME nor XDG_DATA_HOME is set";
+    const fs::path entry = home / "applications" / "calligrus.desktop";
+    if (!write_file_atomic(entry, with_exec(desktop, exec_argument(program) + " %F"))) return "cannot write " + entry.string();
+    for (const DesktopFile& f : files) {
+        const fs::path p = home / f.path;
+        if (!write_file_atomic(p, std::string(f.bytes))) return "cannot write " + p.string();
+    }
+    refresh_caches(home);
+    message = "Registered " + program + " in the application menu: " + entry.string();
+    return "";
+}
+
+std::string unregister_desktop(const std::vector<std::string>& paths, std::string& message) {
+    const fs::path home = user_data_home();
+    if (home.empty()) return "neither HOME nor XDG_DATA_HOME is set";
+    const fs::path entry = home / "applications" / "calligrus.desktop";
+    const std::optional<std::string> text = read_file(entry);
+    if (!text) {
+        message = "Nothing to remove: " + entry.string() + " does not exist";
+        return "";
+    }
+    if (!is_our_entry(*text)) {
+        message = "Left " + entry.string() + " alone: its Exec= line does not start calligrus";
+        return "";
+    }
+    std::error_code ec;
+    fs::remove(entry, ec);
+    if (ec) return "cannot remove " + entry.string() + ": " + ec.message();
+    for (const std::string& rel : paths) {
+        const fs::path p = home / rel;
+        fs::remove(p, ec);
+        if (ec) return "cannot remove " + p.string() + ": " + ec.message();
+    }
+    refresh_caches(home);
+    message = "Unregistered " + entry.string() + " and the calligrus icons";
+    return "";
+}
 
 }  // namespace platform

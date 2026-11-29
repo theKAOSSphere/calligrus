@@ -1,0 +1,9 @@
+# Spec 34: a document opened in a new tab is measured before it is drawn, so its first frame paints only
+# what is in view (not all of it: that left room for ten times as many painted runs behind, tens of MB for a long document).
+size 900 400
+open tabs-painted.md
+settle
+click 100 172 ctrl
+expect-tabs 2 2
+settle
+expect-runs 2000

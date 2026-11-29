@@ -474,12 +474,45 @@ std::vector<CodeSpan> highlight_uncached(std::string_view code, std::string_view
 
 }  // namespace
 
+namespace {
+
+// What the highlight cache is keyed by instead of a copy of the code (a long block's text would be copied on every
+// lookup, and kept for as long as the entry lives): the length, two independent 64-bit hashes of the bytes (so a clash
+// needs both to collide at the same length, about 2^-128) and the language.
+struct CodeKey {
+    size_t length;
+    uint64_t h1, h2;
+    std::string lang;
+    auto operator<=>(const CodeKey&) const = default;
+};
+
+CodeKey code_key(const std::string& code, const std::string& lang) {
+    uint64_t h1 = 0xcbf29ce484222325ull, h2 = 0x9e3779b97f4a7c15ull ^ code.size();
+    const char* p = code.data();
+    size_t n = code.size();
+    for (; n >= 8; p += 8, n -= 8) {  // (eight bytes a step)
+        uint64_t w;
+        std::memcpy(&w, p, 8);
+        h1 = (h1 ^ w) * 0x100000001b3ull;
+        h1 ^= h1 >> 29;
+        h2 = (h2 + w) * 0xff51afd7ed558ccdull;
+        h2 ^= h2 >> 32;
+    }
+    for (; n > 0; p++, n--) {
+        h1 = (h1 ^ static_cast<unsigned char>(*p)) * 0x100000001b3ull;
+        h2 = (h2 + static_cast<unsigned char>(*p)) * 0xff51afd7ed558ccdull;
+    }
+    return {code.size(), h1, h2, lang};
+}
+
+}  // namespace
+
 const std::vector<CodeSpan>& highlight_code(const std::string& code, const std::string& lang) {
-    static std::map<std::pair<std::string, std::string>, std::vector<CodeSpan>> cache;
-    auto key = std::make_pair(code, lang);
+    static std::map<CodeKey, std::vector<CodeSpan>> cache;
+    CodeKey key = code_key(code, lang);
     if (auto it = cache.find(key); it != cache.end()) return it->second;
     if (cache.size() > 512) cache.clear();
-    return cache[key] = highlight_uncached(code, lang);
+    return cache[std::move(key)] = highlight_uncached(code, lang);
 }
 
 std::vector<std::string> highlight_entry_names() {

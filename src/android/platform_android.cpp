@@ -261,7 +261,7 @@ void print_cli(const std::string& line) { __android_log_print(ANDROID_LOG_INFO, 
 fs::path exe_dir() { return fs::path(shell::files_dir()); }
 
 // The picker is Java's: it answers through shell::post_open, so nothing comes back here.
-std::optional<fs::path> open_file_dialog(void*) {
+std::optional<fs::path> open_file_dialog(void*, bool*) {
     shell::show_open_picker();
     return std::nullopt;
 }

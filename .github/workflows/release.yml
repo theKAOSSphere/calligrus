@@ -180,10 +180,13 @@ jobs:
       - name: Package (as CI)
         run: |
           name="calligrus-linux-${{ matrix.arch }}"
-          mkdir -p "$name/fonts"
+          mkdir -p "$name/fonts" "$name/share/applications" "$name/share/icons/hicolor/scalable/apps" "$name/share/icons/hicolor/256x256/apps"
           cp build/calligrus LICENSE THIRD-PARTY.md "$name/"
           cp assets/fonts/*.txt "$name/fonts/"
           cp -r editors "$name/editors"
+          cp assets/linux/calligrus.desktop "$name/share/applications/"
+          cp assets/icon/icon.svg "$name/share/icons/hicolor/scalable/apps/calligrus.svg"
+          cp assets/icon/icon-256.png "$name/share/icons/hicolor/256x256/apps/calligrus.png"
           tar czf "$name.tar.gz" "$name"
 
       - uses: actions/upload-artifact@v4

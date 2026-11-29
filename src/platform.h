@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace platform {
@@ -24,7 +25,8 @@ void print_cli(const std::string& line);
 std::filesystem::path exe_dir();
 
 // Native "Open file" dialog. `owner` is the parent HWND (may be nullptr).
-std::optional<std::filesystem::path> open_file_dialog(void* owner);
+// If `unavailable` is non-null, set to true when no OS dialog exists (Linux without zenity/kdialog).
+std::optional<std::filesystem::path> open_file_dialog(void* owner, bool* unavailable = nullptr);
 
 // Native "Open" dialog for a font file (*.ttf;*.otf).
 std::optional<std::filesystem::path> open_font_dialog(void* owner);
@@ -60,5 +62,20 @@ bool system_prefers_dark();
 
 // Make the window's title bar dark or light to match the app theme.
 void set_dark_title_bar(void* hwnd, bool dark);
+
+// Linux only (`calligrus --register` / `--unregister`, see platform_linux.cpp): the application menu entry and
+// the icons, per user under $XDG_DATA_HOME (default ~/.local/share). `desktop` is the calligrus.desktop text;
+// its Exec= line is made to start `exe` (absolute path). `icons` are files under the data folder, given as
+// paths relative to it ("icons/hicolor/...") with their bytes. Returns "" on success or an error message, and
+// `message` gets the line to show the user either way.
+struct DesktopFile {
+    std::string path;
+    std::string_view bytes;
+};
+std::string register_desktop(const std::filesystem::path& exe, std::string_view desktop, const std::vector<DesktopFile>& files,
+                             std::string& message);
+// Removes the entry and the icons at `paths` (same relative paths), but only when the entry is calligrus's own
+// (its Exec= runs a program named calligrus). Returns "" or an error message; `message` says what was done.
+std::string unregister_desktop(const std::vector<std::string>& paths, std::string& message);
 
 }  // namespace platform

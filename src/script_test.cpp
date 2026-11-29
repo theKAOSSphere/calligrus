@@ -50,6 +50,11 @@ int main() {
     CHECK(et.commands[1].keys.size() == 4 && et.commands[1].keys[0].ctrl && et.commands[1].keys[0].named == "tab");
     CHECK(!script::parse("expect-tabs 2\n").error.empty() && !script::parse("expect-tabs 2 3\n").error.empty() && !script::parse("expect-tabs 0 0\n").error.empty());
 
+    // expect-runs MAX
+    auto er = script::parse("expect-runs 400\n");
+    CHECK(er.error.empty() && er.commands.size() == 1 && er.commands[0].kind == script::Kind::ExpectRuns && er.commands[0].a == 400);
+    CHECK(!script::parse("expect-runs\n").error.empty() && !script::parse("expect-runs -1\n").error.empty() && !script::parse("expect-runs 1.5\n").error.empty());
+
     // expect-find (spec 7)
     auto ef = script::parse("expect-find closed\nexpect-find field 3 1\nexpect-find doc 0 0\n");
     CHECK(ef.error.empty() && ef.commands.size() == 3 && ef.commands[0].kind == script::Kind::ExpectFind && ef.commands[0].text == "closed");

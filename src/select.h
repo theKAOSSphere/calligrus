@@ -84,6 +84,11 @@ public:
     std::vector<Math> maths;
     bool next_glued = false;  // set before push() for a run that continues the previous one (Run::glued); push() clears it
     void math(ImVec2 min, ImVec2 max, std::string src) { maths.push_back({min, max, std::move(src)}); }
+    // Whether the block being painted is (partly) inside the selection: its runs are all needed, for copying.
+    bool in_selection() const { return range_ && block_ >= range_->first.block && block_ <= range_->second.block; }
+    // A run that is not recorded (a code line far off screen): its token number is used up all the same, so the
+    // positions of the runs after it stay what a full layout gives them.
+    void skip() { tok_++, next_glued = false; }
     // Record a painted run; returns the x-range to highlight if (part of) it is selected.
     std::optional<std::pair<float, float>> push(ImVec2 min, ImVec2 max, std::vector<float> xs, std::string text, bool hard);
     // Find matches on the run pushed last (drawn behind the selection highlight).

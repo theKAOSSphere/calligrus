@@ -49,7 +49,7 @@ std::filesystem::path exe_dir() {
     return std::filesystem::path(std::wstring(buf, n)).parent_path();
 }
 
-std::optional<std::filesystem::path> open_file_dialog(void* owner) {
+std::optional<std::filesystem::path> open_file_dialog(void* owner, bool*) {
     wchar_t file[MAX_PATH * 4] = L"";
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);

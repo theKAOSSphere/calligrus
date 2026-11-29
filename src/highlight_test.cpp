@@ -114,6 +114,14 @@ int main() {
     check(entry_of("fn") == "keyword" && entry_of("greet") == "comment" && entry_of("hi") == "string",
           "keyword, comment and string get their theme.txt entries");
     check(&highlight_code(code, "rust") == &spans, "results are cached");
+    {  // the cache is keyed by a hash, not the text: codes of one length, or one text in two languages, must not share an entry
+        const std::string a = "let a = 1; // one\n", b = "let b = 2; \"two\";\n";
+        check(&highlight_code(a, "rust") != &highlight_code(b, "rust"), "other text: other entry");
+        const std::string c(a.size(), 'x');
+        check(&highlight_code(a, "rust") != &highlight_code(c, "rust"), "same length, other bytes: other entry");
+        check(&highlight_code(a, "rust") != &highlight_code(a, "python"), "same text, other language: other entry");
+        check(highlight_code(c, "rust").empty() && !highlight_code(a, "rust").empty(), "each entry keeps its own spans");
+    }
 
     std::vector<NamedSpan> named;
     check(!highlight_named("x", "definitely-not-a-language", named), "unknown language -> plain");

@@ -54,6 +54,12 @@ def script_config(script):
             return HERE / line.split(":", 1)[1].strip()
     return HERE / "config.toml"
 
+def script_picker_dir(script):
+    for line in script.read_text(encoding="utf-8").splitlines():
+        if line.startswith("# picker-dir:"):
+            return (HERE / line.split(":", 1)[1].strip()).resolve()
+    return None
+
 def run_script(exe, script, outdir, state, timeout):
     """Run one script; return (ok, message)."""
     if outdir.exists():
@@ -62,6 +68,11 @@ def run_script(exe, script, outdir, state, timeout):
     env = dict(os.environ, CALLIGRUS_CONFIG=str(script_config(script)), CALLIGRUS_STATE=str(state),
                CALLIGRUS_DISPLAY_ROOT=str(REPO))
     env.pop("CALLIGRUS_SCRIPT", None)
+    picker_dir = script_picker_dir(script)
+    if picker_dir is not None:
+        env["CALLIGRUS_FILE_PICKER_DIR"] = str(picker_dir)
+    else:
+        env.pop("CALLIGRUS_FILE_PICKER_DIR", None)
     cmd = [str(exe), "--script", str(script), "--out", str(outdir)]
     if OS == "linux":
         # Always an invisible Xvfb display: under WSL, DISPLAY/WAYLAND_DISPLAY point at

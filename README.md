@@ -48,6 +48,12 @@ The Linux archives are built on Ubuntu 22.04 and need glibc 2.35 or newer (Debia
 
 On Windows, `calligrus --register` adds it to "Open with" for `.md` and `.org` files (per user, no admin), and `calligrus --unregister` removes that again.
 
+## Linux: app launcher and Open with
+
+Run `calligrus --register` once. It writes `~/.local/share/applications/calligrus.desktop` (the menu entry that application launchers such as rofi's `drun` list, and that file managers offer under "Open with" for Markdown and Org files) and the icons under `~/.local/share/icons/hicolor`. The entry starts the program by its absolute path, so run `--register` again after moving the binary. `calligrus --unregister` removes exactly those files. Neither changes your default app for `.md`; set that in your desktop's settings.
+
+For a system-wide install, `cmake --install build --component calligrus --prefix /usr/local` puts the program, the entry and the icons under `/usr/local` (see [BUILDING.md](BUILDING.md)). The Linux archives also hold the same entry and icons in `share/`: copy that folder to `~/.local/share` and put `calligrus` on your `PATH`, or use `--register` instead.
+
 To build it yourself, see [BUILDING.md](BUILDING.md).
 
 ## Usage

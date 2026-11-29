@@ -23,6 +23,7 @@
 
 #include "fonts.h"
 #include "gl_caps.h"
+#include "gl_mask.h"
 #include "prose_shaping.h"
 #include "shaping.h"
 
@@ -114,10 +115,8 @@ Slot reserve(int w, int h) {
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);  // CLAMP_TO_EDGE
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
-            const std::vector<unsigned char> blank(size_t(p.size) * p.size * 4, 0);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
             while (glGetError() != GL_NO_ERROR) {}
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, p.size, p.size, 0, GL_RGBA, GL_UNSIGNED_BYTE, blank.data());
+            glmask::blank(p.size, p.size);  // (coverage only: one channel where the driver can)
             if (const GLenum err = glGetError(); err != GL_NO_ERROR) {  // (a page the driver refuses: no glyph pictures, the caller draws the glyphs another way)
                 glcaps::upload_failed("glyph page", unsigned(err), p.size, p.size);
                 glDeleteTextures(1, &p.tex);
@@ -174,8 +173,7 @@ bool rasterise(Face& face, uint32_t glyph, float size, float density, float asce
             px[3] = static_cast<unsigned char>(c);
         }
     glBindTexture(GL_TEXTURE_2D, g_pages[at.page].tex);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, at.x, at.y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    glmask::sub_image_from_alpha(at.x, at.y, w, h, rgba.data());
 
     out.visible = true;
     out.page = at.page;

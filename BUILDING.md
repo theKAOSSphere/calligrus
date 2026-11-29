@@ -49,6 +49,8 @@ The release packages (x86-64 and ARM64) are built by CI on Ubuntu 22.04 (glibc 2
 `BUILD_DIR=/some/other/dir ./build.sh` builds outside the source tree; `CALLIGRUS_USE_SYSTEM_LIBS=ON ./build.sh` uses
 the distribution's libraries (experimental: not tested in CI).
 
+Installing (optional): `cmake --install build --component calligrus --prefix /usr/local` (or `sudo cmake --install build --component calligrus` for the default prefix) puts `calligrus` in `bin/`, the desktop entry in `share/applications/` and the icons in `share/icons/hicolor/`, so application launchers list it. Only the program and those three files are installed (the `calligrus` component: the libraries the build fetched have install rules of their own, left out here), not the tests or tools. Without an install, `calligrus --register` adds the same entry for your user (see the README).
+
 ## Android
 
 Calligrus also runs on Android (a spike: see spec section 35). The app is the same C++ as the desktop app, loaded by

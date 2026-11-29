@@ -483,7 +483,7 @@ highlighted (`Action::ThemePicker` in `navigation.cpp`; the dropdown itself is `
     one disabled row `No recent files`.
   - `Ctrl+Shift+O` (always active) opens the same popup with keyboard
     navigation: `Up`/`Down` (and `j`/`k`), `Enter` opens, `Esc` closes.
-- **"Open with" registration** (Windows only): command-line flags, no window.
+- **"Open with" registration** (Windows; Linux: the application menu entry, below): command-line flags, no window.
   - `--register`: per-user (HKCU, no admin). ProgId = `<exe stem>.markdown`
     (so builds with different exe names coexist):
     `HKCU\Software\Classes\<ProgId>` default = `Markdown document`,
@@ -502,6 +502,14 @@ highlighted (`Action::ThemePicker` in `navigation.cpp`; the dropdown itself is `
   - Output: a one-line result (`Registered <exe> for .md/.markdown` or the
     error). Both exes are GUI-subsystem: `AttachConsole(ATTACH_PARENT_PROCESS)`
     and print if that works, else a MessageBox. Exit code 0/1.
+  - Linux (`register_desktop` / `unregister_desktop` in `src/platform_linux.cpp`, flags as above): `--register` writes
+    `$XDG_DATA_HOME/applications/calligrus.desktop` (default `~/.local/share`), whose `Exec=` is the absolute path of
+    the running exe (`/proc/self/exe`; quoted per the Desktop Entry spec if it has reserved characters, `%` as `%%`) plus
+    ` %F`, and the icons `icons/hicolor/scalable/apps/calligrus.svg` and `icons/hicolor/256x256/apps/calligrus.png`, both
+    embedded in the exe (`assets/linux/calligrus.desktop` is the template, `cmake/resources.cmake` embeds it). It refreshes
+    `update-desktop-database` and `gtk-update-icon-cache` when those exist. It never changes the default app. `--unregister`
+    removes those files only if the entry's `Exec=` runs a program named `calligrus`; otherwise it leaves them and says so.
+    The result is one line (`Registered ...` / `Unregistered ...` / `Nothing to remove ...`); errors exit 1.
   - Code takes the root key path as a parameter so tests can use
     `HKCU\Software\calligrus-test\Classes` (and delete it afterwards). Never touch
     the real `Software\Classes` from tests.
@@ -732,10 +740,12 @@ Calligrus window per editor session shows whichever previewed buffer is current.
 
 - Calligrus builds and runs on Linux x86_64 and ARM64 (release archives for both) with the same features, config/state paths (§5)
   and headless `--script` mode as on Windows.
-- Windows-only features compile out cleanly on Linux with a clear message:
-  `--register`/`--unregister` ("Windows only"), dark title bar, console attach.
+- Windows-only features compile out cleanly on Linux with a clear message: dark title bar, console attach.
+  `--register`/`--unregister` exist on both: "Open with" on Windows, the application menu entry and icons on Linux (§13).
+  The windows carry the class `calligrus` (X11 `WM_CLASS`, Wayland app id) that the entry's `StartupWMClass` names. `cmake --install build --component calligrus`
+  installs the program, the entry and the icons (Linux only); the release archives hold them under `share/`.
 - Platform pieces with Linux versions (`src/platform_linux.cpp`): monitor work areas (window
-  restore check), the Open dialog (zenity, falling back to "drop a file or pass a path"), the system
+  restore check), the Open dialog (`zenity` or `kdialog`, falling back to Calligrus's built-in ImGui file picker in `src/file_picker.cpp` when neither is installed), the system
   font index for the font picker (the standard font directories), opening URLs/files with the OS
   (`xdg-open`), clipboard (GLFW).
 - Headless script mode works under Xvfb (`xvfb-run`); software GL is fine for tests. When `DISPLAY` /
@@ -1645,7 +1655,12 @@ buffer the editor has focused).
   `tabs.mdscript` (with `tabs.md`, `tabs-b.md`, `tabs-with-a-very-long-file-name.md`): a ctrl+click and
   a middle-click on links open two tabs, shots of the bar, Ctrl+1, Ctrl+Tab (wraps), Ctrl+W twice.
   The scripts' `expect-tabs` are checked; shots: one, two, first, three, wrapped,
-  closed, last.
+  closed, last. `expect-runs MAX` fails unless the active tab's painted-run storage has room for at most MAX runs
+  (its capacity: what a first frame that drew the whole document would leave behind). `tabs-painted.mdscript`
+  opens a 65 KB document in a second tab and expects at most 2000 runs. A document's FIRST frame (a new tab, a
+  restored tab) has no view size yet, so no height is known; it lays the document out into the scratch list first
+  (`layout_all`, like every other whole-document pass) and then draws only what is in view, instead of drawing
+  and recording all of it.
 - **Implementation**: `struct Tab` = DocState + FindState + SlideState + History in `tabs`; the frame loop keeps
   working on the variables `st` / `find` / `slides` / `history` that many lambdas hold by reference, and
   switching SWAPS them with the chosen tab's, `tabs[active]` being an empty stand-in.
@@ -1818,6 +1833,7 @@ The aim is a machine such as a Raspberry Pi 3B (Mesa vc4: OpenGL 2.1 / OpenGL ES
 
 - **Context fallback (desktop)**: the first context that can be created, in this order: OpenGL 3.3 core (`#version 330`), OpenGL 3.0 (`#version 130`), OpenGL 2.1 (`#version 120`, no profile asked for), OpenGL ES 2.0 over EGL (`#version 100`). The GLSL string given to ImGui's OpenGL backend matches the level. Every attempt is a hidden window (the window is only shown once the theme is applied), a refused level creates nothing and its GLFW error is not printed, and a context that exists but lacks what the renderer needs (ES 2.0 without the vertex array calls the backend uses) is destroyed before the next try, so nothing flashes. The presenter window (§26) asks for the same kind of context as the main window, so the two share their textures. The level reached is in the trace (`CALLIGRUS_TRACE`: the level, GL version and renderer strings, the texture limit). Android stays OpenGL ES 3.0 (§35).
 - **Texture limit**: `GL_MAX_TEXTURE_SIZE` is read once after the context exists (`src/gl_caps.h`, never below 256) and every upload respects it. A picture larger than the limit is shrunk with an area filter (aspect kept) before it is uploaded and still lays out at its own size. A formula that is too big is resampled the same way (its layout box is untouched); a Mermaid diagram is drawn again at a smaller scale that fits (it is shown at the wanted size, a little soft). The shaped-glyph pages (§32) are never larger than the limit. An upload the driver refuses is reported on stderr and in the trace, and that picture, formula or diagram is not drawn; it is never silent. Textures use clamp-to-edge wrapping (OpenGL ES 2.0 requires it for sizes that are not a power of two).
+- **Mask textures** (`src/gl_mask.h`): formulas, ink-only diagrams and the shaped-glyph pages (§32) are white ink tinted by the draw colour, so they store only their coverage and ImGui's shader still samples `(1, 1, 1, coverage)`. One byte a pixel (`GL_R8` with the texture swizzle `(ONE, ONE, ONE, RED)`, set per channel because OpenGL ES 3 has no combined name) on OpenGL 3.3, on 3.0 and later with `GL_ARB_texture_swizzle` / `GL_EXT_texture_swizzle` (or a context that reports 3.3 or more), and on OpenGL ES 3 (Android); two bytes (`GL_LUMINANCE_ALPHA`, L = 255, A = coverage) on OpenGL 2.1, 3.0 without the swizzle and OpenGL ES 2.0; four (RGBA, white) only if the driver refuses both. The way is chosen on the first upload from the version string and extension list and is tried on a 2 x 2 texture first (a refusal steps down). `GL_UNPACK_ALIGNMENT` is 1 for every upload. Colour content stays RGBA: pictures, a Mermaid diagram's colour layer (sankey, pie), and any glyph with colour. Memory: a formula or diagram costs a quarter of what it did (a half on the two-byte levels). The pixels drawn are the same as with RGBA at every level. Nothing reads these textures back (script `shot` reads the framebuffer).
 - **Framebuffer objects**: only script mode (§14) uses them, to render off screen for `shot` and the PDF export. The entry points are looked up by their GL 3.0 / ES 2.0 names, then by the `EXT` names. If neither exists the frames are drawn into the hidden window's own framebuffer, which is resized to the script's size, and `shot` reads that back; a window that cannot have that size (a window larger than the screen; a minimum width) stops the script with a message, which in practice means the PDF export (its paper-sized frames, taller than a screen) needs framebuffer objects, while ordinary scripts and `shot` work. Normal viewing needs no framebuffer objects.
 - **No GL library on Linux**: the 14 OpenGL 1.1 functions Calligrus calls itself (textures, pixel storage, `glReadPixels`, viewport, clear, `glGetString`...) are function pointers, `src/gl_funcs.h`, filled by `gl_funcs_load()` with `glfwGetProcAddress` right after each context is made current (so a context of another kind, the ES 2.0 fallback, loads its own). A context that lacks one is treated like an unusable level. Calls therefore reach the implementation that made the context (the EGL / GLES library under the ES 2.0 fallback), and the executable does not link `libOpenGL`/`libGL`. Windows (opengl32) and Android (GLESv3) link as before and call the functions directly. The presenter window shares the main window's context type, so the pointers serve both.
-- **Test overrides** (read once at start-up): `CALLIGRUS_GL=3.3|3.0|2.1|es2` forces one level and exits with a message if it cannot be created; `CALLIGRUS_MAX_TEXTURE=<n>` pretends the limit is n (at least 256, at most the real one); `CALLIGRUS_GL_NO_FBO=1` takes the path without framebuffer objects. The visual suite passes under each of them (with `CALLIGRUS_GL_NO_FBO` all but the PDF exports).
+- **Test overrides** (read once at start-up): `CALLIGRUS_GL=3.3|3.0|2.1|es2` forces one level and exits with a message if it cannot be created; `CALLIGRUS_MAX_TEXTURE=<n>` pretends the limit is n (at least 256, at most the real one); `CALLIGRUS_MASK_FORMAT=r8|la|rgba` forces the storage of mask textures (a desktop driver that hands out a newer context than the level asked for would never take the two-byte way otherwise); `CALLIGRUS_GL_NO_FBO=1` takes the path without framebuffer objects. The visual suite passes under each of them (with `CALLIGRUS_GL_NO_FBO` all but the PDF exports).

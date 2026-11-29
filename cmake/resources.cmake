@@ -43,6 +43,13 @@ calligrus_embed(demo.md ${CMAKE_SOURCE_DIR}/assets/demo.md)
 # --- window icon (the exe icon is src/app.rc)
 calligrus_embed(icon-256.png ${CMAKE_SOURCE_DIR}/assets/icon/icon-256.png)
 
+# --- Linux desktop entry and the scalable icon: `calligrus --register` writes them to the user's XDG folders
+# (src/platform_linux.cpp), so the release archive stays one binary. Not in the Windows or Android builds.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+    calligrus_embed(icon.svg ${CMAKE_SOURCE_DIR}/assets/icon/icon.svg)
+    calligrus_embed(linux/calligrus.desktop ${CMAKE_SOURCE_DIR}/assets/linux/calligrus.desktop)
+endif()
+
 # --- built-in themes: every themes/*.toml ------------------------------------
 file(GLOB _themes CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/themes/*.toml)
 list(SORT _themes)

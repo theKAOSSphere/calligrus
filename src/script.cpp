@@ -226,6 +226,9 @@ Parsed parse(const std::string& text_in) {
             c.kind = Kind::ExpectTabs;  // expect-tabs N ACTIVE (spec 34)
             if (args.size() != 2 || !nums(2) || c.a < 1 || c.b < 1 || c.b > c.a || c.a != double(int(c.a)) || c.b != double(int(c.b)))
                 return fail("usage: expect-tabs N ACTIVE (1-based, ACTIVE <= N)"), out;
+        } else if (cmd == "expect-runs") {
+            c.kind = Kind::ExpectRuns;  // expect-runs MAX: the painted-run storage of the active tab has room for at most MAX runs
+            if (args.size() != 1 || !nums(1) || c.a < 0 || c.a != double(long(c.a))) return fail("usage: expect-runs MAX"), out;
         } else if (cmd == "expect-find") {
             c.kind = Kind::ExpectFind;  // expect-find closed | expect-find field|doc MATCHES CURRENT (spec 7)
             const std::string st = args.empty() ? "" : lower(args[0]);

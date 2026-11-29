@@ -11,7 +11,7 @@ if(WIN32 AND NOT CALLIGRUS_USE_SYSTEM_LIBS)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
-project(calligrus VERSION 0.5.0 LANGUAGES C CXX)
+project(calligrus VERSION 0.5.5 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -95,6 +95,7 @@ set(CALLIGRUS_SOURCES
     src/math.cpp
     src/images.cpp
     src/gl_funcs.cpp
+    src/gl_mask.cpp
     src/select.cpp
     src/find.cpp
     src/navigation.cpp
@@ -103,6 +104,7 @@ set(CALLIGRUS_SOURCES
     src/theme.cpp
     src/syntax_entries.cpp
     src/settings.cpp
+    src/file_picker.cpp
     src/debug_capture.cpp
     src/session.cpp
     src/script.cpp
@@ -289,4 +291,23 @@ if(MSVC)
     target_compile_options(calligrus-pdf-test PRIVATE /utf-8 /W4 /permissive-)
 endif()
 
+# Built-in file picker model: directory listing, sorting, filtering, jump, parent path (console, no window).
+add_executable(calligrus-filepicker-test src/file_picker_test.cpp src/file_picker.cpp)
+target_link_libraries(calligrus-filepicker-test PRIVATE imgui::imgui)
+if(MSVC)
+    target_compile_options(calligrus-filepicker-test PRIVATE /utf-8 /W4 /permissive-)
+endif()
+
 endif()  # NOT ANDROID
+
+# Linux install (`cmake --install build --component calligrus --prefix /usr/local`): the program, its desktop entry for
+# application launchers (rofi's drun, the desktop menus) and the icons. Only calligrus itself, in the "calligrus"
+# component: the fetched libraries bring install rules of their own (headers, static libraries), which are not wanted
+# and are not in this component. The tests and tools are not installed.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+    include(GNUInstallDirs)
+    install(TARGETS calligrus RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT calligrus)
+    install(FILES assets/linux/calligrus.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications COMPONENT calligrus)
+    install(FILES assets/icon/icon.svg RENAME calligrus.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps COMPONENT calligrus)
+    install(FILES assets/icon/icon-256.png RENAME calligrus.png DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps COMPONENT calligrus)
+endif()

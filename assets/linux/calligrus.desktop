@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Calligrus
+GenericName=Markdown and Org viewer
+Comment=Native Markdown and Org viewer with TeX maths and diagrams
+Exec=calligrus %F
+Icon=calligrus
+Terminal=false
+Categories=Office;Viewer;
+MimeType=text/markdown;text/x-markdown;text/org;text/x-org;
+StartupWMClass=calligrus
+Keywords=markdown;org;latex;mermaid;viewer;

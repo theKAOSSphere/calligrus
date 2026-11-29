@@ -1,0 +1,7 @@
+# Built-in file picker over a fixed folder (test-only CALLIGRUS_FILE_PICKER_DIR).
+# picker-dir: picker-sample
+size 900 600
+open pages.md
+keys ctrl+o
+settle
+shot picker.png

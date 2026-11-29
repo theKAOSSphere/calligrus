@@ -330,7 +330,15 @@ float draw_code(const Ctx& c, const md::Block& b, float x, float y, float width)
     for (size_t i = 0; i < rows.size(); i++) {
         std::string_view line = rows[i].text;
         ImVec2 at(text_left - state.offset + (rows[i].cont ? 2 * ch_w : 0.0f), std::round(ly));
-        if (c.sel) {  // each code line is a selection group, copied with newlines between
+        // A line far outside the window is only reported (the position of every character, a copy of the line) when something
+        // needs it: a layout of the whole document (find, marks, the outline), or a selection through this block.
+        // Otherwise a block of a million lines would keep tens of MB of runs of text nobody can point at.
+        const bool off_screen = ly < vis_top || ly > vis_bottom;
+        if (c.sel && off_screen && !c.opts.measure_only && !c.sel->in_selection()) {
+            if (!rows[i].cont) c.sel->begin_group(i == 0 ? Sep::Para : Sep::Line);
+            c.sel->new_line();
+            c.sel->skip();
+        } else if (c.sel) {  // each code line is a selection group, copied with newlines between
             if (!rows[i].cont) c.sel->begin_group(i == 0 ? Sep::Para : Sep::Line);  // (a wrapped line's rows share one)
             c.sel->new_line();
             c.sel->next_glued = rows[i].cont;
@@ -340,7 +348,7 @@ float draw_code(const Ctx& c, const md::Block& b, float x, float y, float width)
             draw_find_highlights(c.dl, *c.sel, box_min.y, box_max.y, c.theme);
             if (hl) c.dl->AddRectFilled(ImVec2(hl->first, box_min.y), ImVec2(hl->second, box_max.y), c.hl);
         }
-        if (ly < vis_top || ly > vis_bottom) {
+        if (off_screen) {
             ly += line_h;
             continue;
         }
@@ -945,6 +953,11 @@ RenderResult render_document(ImDrawList* dl, const md::Document& doc, const Font
                 end = draw_block(cb, b, bx, by, bw, false);
             } else {
                 end = draw_block(c, b, bx, by, bw, false);
+            }
+            if (opts.measure_only) {  // (what was drawn is not wanted: start the scratch list again, keeping its memory)
+                dl->_ResetForNewFrame();
+                dl->PushTexture(ImGui::GetIO().Fonts->TexRef);
+                dl->PushClipRectFullScreen();
             }
             cache.rows[i] = std::move(cache.rows_now);
             cache.rows_now.clear();

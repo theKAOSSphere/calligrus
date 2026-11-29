@@ -23,6 +23,7 @@
 #endif
 
 #include "gl_caps.h"
+#include "gl_mask.h"
 #include "mermaid/native.h"
 #include "mermaid/text.h"
 #include "resources.h"
@@ -38,17 +39,14 @@ static bool tex_engine_ready() {
     return ready;
 }
 
-// Upload a white-ink bitmap as a GL texture. `layout_mul` (at most 1): the bitmap was drawn at that fraction of the wanted scale
+// Upload a bitmap as a GL texture. White ink (`whiten`, the default) keeps only its alpha, in as few bytes as the driver allows (gl_mask.h); the
+// colour layer of a diagram stays RGBA. `layout_mul` (at most 1): the bitmap was drawn at that fraction of the wanted scale
 // to fit the texture limit, so it is drawn 1 / layout_mul times bigger on screen (px_w, px_h). A bitmap still over the limit is
 // cut down by resampling (its px_w, px_h stay what they were). A refused upload gives a MathTex without a texture.
 // `whiten` false: the pixels are straight-alpha colour already (a diagram's colour layer) and stay as they are.
 static MathTex upload_pixels(unsigned width, unsigned height, unsigned char* rgba, float ox, float oy, float layout_mul = 1.0f, bool whiten = true) {
-    // The engines give premultiplied white ink; ImGui blends straight alpha,
-    // so make every pixel pure white and keep only the alpha.
-    if (whiten)
-        for (size_t i = 0; i < size_t(width) * height; i++) {
-            rgba[i * 4 + 0] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = 255;
-        }
+    // The engines give premultiplied white ink; ImGui blends straight alpha, so the ink is pure white and only the alpha
+    // counts (the texel reads (1, 1, 1, alpha): gl_mask.h).
     int tw = int(width), th = int(height);
     std::vector<unsigned char> small;
     if (const double fit = glcaps::fit_factor(tw, th); fit < 1.0) {
@@ -65,8 +63,12 @@ static MathTex upload_pixels(unsigned width, unsigned height, unsigned char* rgb
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);  // CLAMP_TO_EDGE (GLES 2 wants it for non-power-of-two textures)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (whiten) {
+        glmask::image_from_alpha(tw, th, rgba);
+    } else {
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    }
     MathTex m;
     if (const GLenum err = glGetError(); err != GL_NO_ERROR) {
         glcaps::upload_failed("formula/diagram", unsigned(err), tw, th);

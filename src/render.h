@@ -62,6 +62,9 @@ struct RenderOptions {
     const std::vector<slides::TextStyle>* styles = nullptr;
     // Slides mode: blocks that are background pictures (non-zero): not drawn, no height (null: none).
     const std::vector<char>* backgrounds = nullptr;
+    // A pass that only measures (layout_all): `dl` is a scratch list nobody draws, so it is emptied after every top-level
+    // block instead of growing to a vertex and an index for every glyph of the whole document.
+    bool measure_only = false;
 };
 
 // A document export (pages or slides, PDF or pictures) is being drawn: no scrollbars, and code lines wider

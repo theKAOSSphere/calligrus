@@ -91,6 +91,7 @@ static void* native_window(GLFWwindow*) { return nullptr; }
 #include "session.h"
 #include "userdir.h"
 #include "settings.h"
+#include "file_picker.h"
 #include "theme.h"
 
 #include <stb_image.h>        // the window icon (implementation in images.cpp)
@@ -220,6 +221,30 @@ static std::string display_path(const fs::path& p) {
         }
     }
     return to_utf8(p);
+}
+
+static fs::path picker_forced_dir() {
+#pragma warning(suppress : 4996)
+    const char* env = std::getenv("CALLIGRUS_FILE_PICKER_DIR");
+    if (!env || !*env) return {};
+    return fs::path(std::u8string(env, env + std::strlen(env)));
+}
+
+static fs::path picker_display_root() {
+#pragma warning(suppress : 4996)
+    const char* env = std::getenv("CALLIGRUS_DISPLAY_ROOT");
+    if (!env || !*env) return {};
+    return fs::path(std::u8string(env, env + std::strlen(env)));
+}
+
+static fs::path picker_home_dir() {
+#pragma warning(suppress : 4996)
+    const char* h = std::getenv("HOME");
+#ifdef _WIN32
+    if (!h || !*h) h = std::getenv("USERPROFILE");
+#endif
+    if (!h || !*h) return {};
+    return fs::path(std::u8string(h, h + std::strlen(h)));
 }
 
 // ---------------------------------------------------------------------------
@@ -360,6 +385,13 @@ static void apply_gl_hints(const GlLevel& l) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, l.minor);
     glfwWindowHint(GLFW_OPENGL_PROFILE, l.profile);
     glfwWindowHint(GLFW_CONTEXT_CREATION_API, l.api == GLFW_OPENGL_ES_API ? GLFW_EGL_CONTEXT_API : GLFW_NATIVE_CONTEXT_API);
+#if defined(__linux__) && !defined(__ANDROID__)
+    // The window class and app id of every window (the main one, the probes and the presenter): the application menu
+    // entry says StartupWMClass=calligrus, so the desktop links these windows to it. Set after the defaults above.
+    glfwWindowHintString(GLFW_X11_CLASS_NAME, "calligrus");
+    glfwWindowHintString(GLFW_X11_INSTANCE_NAME, "calligrus");
+    glfwWindowHintString(GLFW_WAYLAND_APP_ID, "calligrus");
+#endif
 }
 
 // The main window, with the best context the driver gives: GL 3.3 core, else 3.0, 2.1, ES 2.0 (CALLIGRUS_GL=3.3|3.0|2.1|es2 tries
@@ -1014,6 +1046,8 @@ static void vertical_separator() {
 struct UiState {
     bool show_outline = true;
     bool settings_open = false;
+    file_picker::State file_picker;  // Linux fallback when zenity / kdialog are absent
+    int file_picker_trigger = 0;     // 0 = none, 1 = Open, 2 = Open in new tab (Ctrl+T)
     ThemePicker theme_picker;  // `t` (spec 6): the toolbar's theme dropdown, driven from the keyboard
     const std::vector<std::string>* recent = nullptr;  // the state file's recent list (newest first)
     bool open_recent = false;    // Ctrl+Shift+O or the ▾ button: open the popup this frame
@@ -1148,10 +1182,7 @@ static void draw_toolbar(DocState& st, UiState& ui, ConfigFile& conf, const Them
         if (!first && !after_sep) ImGui::SameLine();
         first = false, after_sep = false, prev_group = g;
     };
-    auto do_open = [&] {
-        if (g_script_mode) script_log("open dialog suppressed in script mode");
-        else if (auto p = platform::open_file_dialog(native_window(window))) st.open_request = *p, st.open_new_tab = kOpenInNewTab;
-    };
+    auto do_open = [&] { ui.file_picker_trigger = kOpenInNewTab ? 2 : 1; };
     auto smaller = [&] {
         if (cfg.body_size > kBodySizeMin) {
             cfg.body_size--;
@@ -1928,11 +1959,12 @@ static std::vector<Run> layout_all(DocState& st, const Fonts& fonts, const Theme
     opts.columns = columns_of(st);
     opts.styles = styles_of(st);
     opts.backgrounds = backgrounds_of(st);
+    opts.measure_only = true;
     RenderResult r = render_document(scratch, st.doc, fonts, theme, ImVec2(0, 0), col_w, st.cache, st.version, -1e9f, 1e9f,
                                      base_dir(st), col, std::nullopt, 0, opts);
     if (height) *height = r.height;
-    // The scratch list now holds a vertex and an index for every glyph of the whole document (tens of MB for a long
-    // one) that nothing will draw: give the memory back instead of keeping it for the rest of the run.
+    // (render_document emptied the scratch list after every block, so it only ever held the largest one's vertices;
+    // give that back too instead of keeping it for the rest of the run.)
     scratch->VtxBuffer.clear();
     scratch->IdxBuffer.clear();
     return std::move(col.runs);
@@ -2746,6 +2778,10 @@ static std::vector<OutlineEntry> draw_document(DocState& st, FindState& find, na
     smooth_scroll(st, fonts);
 
     ImVec2 pos = ImGui::GetCursorScreenPos();  // already shifted by the scroll offset
+    // The first frame of a document that has not been shown yet (a new tab, a tab restored at start-up): no layout was
+    // possible before the child window gave its size, so every height is unmeasured and render_document would draw (and
+    // record the text of) the whole document instead of the visible part. Measure it first, into the scratch list.
+    const bool first_frame = st.view_w <= 0;
     // Whole view width: egui's scrollbar floats over the content instead of taking space.
     st.view_w = ImGui::GetWindowWidth();
     st.view_h = ImGui::GetWindowHeight();
@@ -2760,6 +2796,7 @@ static std::vector<OutlineEntry> draw_document(DocState& st, FindState& find, na
     const float avail = st.view_w - 2 * margin;
     const float col_w = column_width(st.view_w, scale);
     ImVec2 origin(std::round(pos.x + margin + (avail - col_w) / 2), std::round(pos.y + top_pad(scale)));
+    if (first_frame) layout_all(st, fonts, theme, col_w);
 
     float view_top = ImGui::GetWindowPos().y;
     float view_bottom = view_top + st.view_h;
@@ -3544,15 +3581,35 @@ static std::vector<nav::KeyInput> collect_keys() {
     return keys;
 }
 
-// `--register` / `--unregister`: "Open with" entries in HKCU, no window.
+// `--register` / `--unregister`, no window. Windows: "Open with" entries in HKCU. Linux: the application menu entry
+// (a .desktop file) and the icons, under the user's XDG data folders (platform_linux.cpp).
 static int run_registration(bool add) {
     const fs::path exe = platform::exe_path();
+#if defined(__linux__) && !defined(__ANDROID__)
+    static const char* const kIconSvg = "icons/hicolor/scalable/apps/calligrus.svg";
+    static const char* const kIconPng = "icons/hicolor/256x256/apps/calligrus.png";
+    std::string message, err;
+    const auto desktop = resource("linux/calligrus.desktop");
+    const auto svg = resource("icon.svg");
+    const auto png = resource("icon-256.png");
+    if (!add) {
+        err = platform::unregister_desktop({kIconSvg, kIconPng}, message);
+    } else if (!desktop || !svg || !png) {
+        err = "the desktop entry or the icons are missing from this build";
+    } else {
+        err = platform::register_desktop(exe, *desktop, {{kIconSvg, *svg}, {kIconPng, *png}}, message);
+    }
+    if (err.empty()) platform::print_cli(message);
+    else platform::print_cli("Error: " + err);
+    return err.empty() ? 0 : 1;
+#else
     const std::string err = add ? session::register_app(L"Software\\Classes", exe, L"Calligrus")
                                 : session::unregister_app(L"Software\\Classes", exe);
     const std::string exe_u8 = to_utf8(exe);
     if (err.empty()) platform::print_cli((add ? "Registered " : "Unregistered ") + exe_u8 + " for .md/.markdown/.org");
     else platform::print_cli("Error: " + err);
     return err.empty() ? 0 : 1;
+#endif
 }
 
 // Frame pacing (spec 24), like the Rust port pacing.rs: with working vsync every swap
@@ -3591,7 +3648,8 @@ static const char* kHelp =
     "                                      (the slides, or pages with --pages)\n"
     "  calligrus --editor                  live preview driven by an editor over stdin\n"
     "                                      (used by the Emacs and Neovim plugins)\n"
-    "  calligrus --register, --unregister  add / remove \"Open with\" for .md and .org (Windows)\n"
+    "  calligrus --register, --unregister  add / remove \"Open with\" for .md and .org (Windows),\n"
+    "                                      the app menu entry and icons (Linux)\n"
     "  calligrus --help, --version\n"
     "\n"
     "Export options:\n"
@@ -4942,6 +5000,11 @@ int main() {
                     return script_fail(c, "expect-tabs: " + std::to_string(tabs.size()) + " tabs, tab " + std::to_string(active_tab + 1) + " active; expected " +
                                               std::to_string(size_t(c.a)) + " and " + std::to_string(size_t(c.b)));
                 return true;
+            case Kind::ExpectRuns:  // (capacity: a first frame that drew the whole document leaves its room behind, as memory)
+                if (st.runs.runs.capacity() > size_t(c.a))
+                    return script_fail(c, "expect-runs: the painted-run storage holds room for " + std::to_string(st.runs.runs.capacity()) +
+                                              " runs, expected at most " + std::to_string(size_t(c.a)));
+                return true;
             case Kind::ExpectFind: {
                 const char* state = !find.open ? "closed" : io.WantTextInput ? "field" : "doc";
                 const int n = int(find.matches.size()), cur = find.current + 1;
@@ -5353,13 +5416,13 @@ int main() {
         // too: j/k/arrows move its selection and must not also scroll the document.
         const bool popup_open = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
         const bool typing = io.WantTextInput || zoomed || popup_open;  // a text field (find bar, settings) or a popup has focus
-        if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_O) && !g_script_mode)
-            if (auto p = platform::open_file_dialog(native_window(window))) st.open_request = *p, st.open_new_tab = kOpenInNewTab;
+        if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_O) && !popup_open)
+            ui.file_picker_trigger = kOpenInNewTab ? 2 : 1;
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_O)) ui.open_recent = true;
         // Tabs (spec 34; not in an editor preview, which has none): Ctrl+T opens a file in a new one (like Ctrl+O).
         if (!g_editor && !zoomed && !pg.on) {
-            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_T) && !g_script_mode)
-                if (auto p = platform::open_file_dialog(native_window(window))) st.open_request = *p, st.open_new_tab = true;
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_T) && !popup_open)
+                ui.file_picker_trigger = 2;
             if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Tab) || ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_PageDown)) step_tab(1);
             if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Tab) || ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_PageUp)) step_tab(-1);
             if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_W)) close_tab(active_tab);
@@ -5941,7 +6004,31 @@ int main() {
 #endif
         ImGui::End();
 
-        // Settings window (spec 9) and the autoscroll marker on top.
+        // Settings window (spec 9), built-in file picker (Linux fallback), and autoscroll marker on top.
+        if (ui.file_picker_trigger != 0) {
+            const bool new_tab = (ui.file_picker_trigger == 2);
+            ui.file_picker_trigger = 0;
+            const fs::path forced_dir = picker_forced_dir();
+            if (!forced_dir.empty()) {
+                ui.file_picker.open_at(forced_dir, new_tab, picker_home_dir(), display_path);
+            } else if (g_script_mode) {
+                script_log("open dialog suppressed in script mode");
+            } else {
+                bool unavailable = false;
+                if (auto p = platform::open_file_dialog(native_window(window), &unavailable)) {
+                    st.open_request = *p;
+                    st.open_new_tab = new_tab;
+                } else if (unavailable) {
+                    const fs::path start = file_picker::initial_folder(st.path, ui.file_picker.last_dir, picker_home_dir());
+                    ui.file_picker.open_at(start, new_tab, picker_home_dir(), display_path);
+                }
+            }
+        }
+        if (auto picked = file_picker::draw(ui.file_picker, theme.weak, scale, cfg.vim_keys, display_path, picker_display_root())) {
+            st.open_request = *picked;
+            st.open_new_tab = ui.file_picker.new_tab;
+            extra_frames = std::max(extra_frames, 3);
+        }
         conf.queue(draw_settings(ui.settings_open, conf.cfg, themes, font_index, native_window(window), scale), now);
         if (autoscroll.active()) draw_autoscroll_marker(autoscroll, theme, scale);
         draw_lightbox(st, fonts, theme, scale);
