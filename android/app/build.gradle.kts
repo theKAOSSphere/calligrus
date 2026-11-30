@@ -43,7 +43,7 @@ android {
         applicationId = "io.github.thekaossphere.calligrus"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
+        versionCode = 8
         versionName = cmakeVersion
 
         ndk {
@@ -54,6 +54,7 @@ android {
             cmake {
                 arguments += listOf(
                     // One static C++ runtime inside libcalligrus.so, shared by the libraries built with it.
+                    "-DCALLIGRUS_ANDROID_APP=ON",
                     "-DANDROID_STL=c++_static",
                     // GameActivity's native glue wants RTTI and exceptions.
                     "-DANDROID_CPP_FEATURES=rtti exceptions",

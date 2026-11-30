@@ -32,7 +32,7 @@
 #include <imgui_internal.h>  // ImGuiInputTextState (the find field's selection)
 #include <imgui_impl_opengl3.h>
 
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
 // Android: the window layer (src/android/window_android.h) declares the part of GLFW used here.
 #include <android/log.h>
 #include "android/shell.h"
@@ -73,6 +73,7 @@ static void* native_window(GLFWwindow*) { return nullptr; }
 #include "sysfont.h"
 #include "fonts.h"
 #include "highlight.h"
+#include "datauri.h"
 #include "images.h"
 #include "marks.h"
 #include "inline_layout.h"
@@ -99,7 +100,7 @@ static void* native_window(GLFWwindow*) { return nullptr; }
 
 // With CALLIGRUS_TRACE set: the process's memory in MB (working set / private, or VmRSS on Linux) after a script
 // `echo` and when a tab is switched, to measure what a document costs. Nothing on Android.
-#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+#if defined(_WIN32) || (defined(__linux__) && !defined(CALLIGRUS_ANDROID_APP))
 #ifdef _WIN32
 #define PSAPI_VERSION 2  // (GetProcessMemoryInfo from kernel32: no extra library)
 #include <psapi.h>
@@ -257,7 +258,7 @@ static bool g_script_mode = false;
 // the picker, "Open with" or a share hands over arrives like a dropped file and is also opened in a new tab there, while
 // a file dropped on a desktop window replaces the current tab's document.
 constexpr bool kOpenInNewTab = true;
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
 constexpr bool kDropInNewTab = true;
 #else
 constexpr bool kDropInNewTab = false;
@@ -361,7 +362,7 @@ static void save_state_guarded(const fs::path& file, const session::State& state
     if (!g_script_mode) session::save_state(file, state, remember_window);
 }
 
-#ifndef __ANDROID__
+#ifndef CALLIGRUS_ANDROID_APP
 // The OpenGL contexts we can draw with, best first (spec 36). ImGui's GL backend runs on each with the GLSL string given.
 struct GlLevel {
     const char* name;  // for the trace
@@ -385,7 +386,7 @@ static void apply_gl_hints(const GlLevel& l) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, l.minor);
     glfwWindowHint(GLFW_OPENGL_PROFILE, l.profile);
     glfwWindowHint(GLFW_CONTEXT_CREATION_API, l.api == GLFW_OPENGL_ES_API ? GLFW_EGL_CONTEXT_API : GLFW_NATIVE_CONTEXT_API);
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(CALLIGRUS_ANDROID_APP)
     // The window class and app id of every window (the main one, the probes and the presenter): the application menu
     // entry says StartupWMClass=calligrus, so the desktop links these windows to it. Set after the defaults above.
     glfwWindowHintString(GLFW_X11_CLASS_NAME, "calligrus");
@@ -496,7 +497,7 @@ struct Offscreen {
     }
     // Bind a target of this size (re-allocated when the size changes).
     bool use(int nw, int nh) {
-#ifndef __ANDROID__
+#ifndef CALLIGRUS_ANDROID_APP
         if (direct) {
             if (nw != w || nh != h) {
                 glfwSetWindowSize(win, nw, nh);
@@ -748,7 +749,7 @@ struct DocState {
         // A file over the limit is not even read: the note says so (laying it out would exhaust the memory; spec 3).
         std::error_code size_ec;
         const uintmax_t size = fs::file_size(p, size_ec);
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         constexpr bool android = true;
 #else
         constexpr bool android = false;
@@ -943,7 +944,7 @@ static void apply_style(const Theme& t, float scale) {
     s.ItemSpacing = ImVec2(8, 3);
     s.ItemInnerSpacing = ImVec2(4, 3);
     s.FramePadding = ImVec2(4, 1);
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
     s.FramePadding = ImVec2(10, 9);  // finger-sized buttons (the toolbar grows with them)
     s.ItemSpacing = ImVec2(10, 6);
     s.ScrollbarSize = 14;
@@ -1007,7 +1008,7 @@ static int debug_font_delay_ms() {
 // Tooltips are for a mouse (spec 35): on Android a finger arrives as mouse input too, with the touch-screen
 // source, and a tap must not leave a tooltip behind. (GLFW's mouse is always the mouse.)
 static bool tooltips_allowed() {
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
     return ImGui::GetIO().MouseSource == ImGuiMouseSource_Mouse;
 #else
     return true;
@@ -1132,7 +1133,7 @@ static void draw_toolbar(DocState& st, UiState& ui, ConfigFile& conf, const Them
                                     tb_button_w("\xE2\x9A\x99"), tb_button_w("      ##tabs")};
     bool present[kTbCount];
     for (bool& p : present) p = true;
-#ifdef __ANDROID__  // (slides and PDF export are desktop-only for now: spec 35)
+#ifdef CALLIGRUS_ANDROID_APP  // (slides and PDF export are desktop-only for now: spec 35)
     present[kTbSlides] = present[kTbPdf] = false;
     present[kTbTabs] = !ui.tab_strip;  // (a wide window has the tab strip instead of the button)
     ui.tabs_anchor_valid = false;
@@ -1155,7 +1156,7 @@ static void draw_toolbar(DocState& st, UiState& ui, ConfigFile& conf, const Them
     bool shown[kTbCount];
     for (int i = 0; i < kTbCount; i++) shown[i] = present[i];
     const float avail = right - ImGui::GetCursorPosX();
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
     const bool may_overflow = true;
 #else
     const bool may_overflow = avail < kDesktopOverflowBelow;
@@ -1198,7 +1199,7 @@ static void draw_toolbar(DocState& st, UiState& ui, ConfigFile& conf, const Them
     // The menu under the PDF button: "Slides..." or "Pages..." (each then the save dialog). Drawn right after
     // the PDF button, or after the "more" button when PDF went into its menu.
     auto pdf_popup = [&] {
-#ifndef __ANDROID__
+#ifndef CALLIGRUS_ANDROID_APP
         ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y), ImGuiCond_Appearing);
         if (ImGui::BeginPopup("##pdfmenu")) {
             if (ImGui::Selectable("Slides\xE2\x80\xA6")) ui.export_request = 1;
@@ -1244,7 +1245,7 @@ static void draw_toolbar(DocState& st, UiState& ui, ConfigFile& conf, const Them
         if (selectable_button("\xE2\x98\xB0 Outline", ui.show_outline, theme)) ui.show_outline = !ui.show_outline;  // "☰"
         tooltip("Ctrl+B");
     }
-#ifndef __ANDROID__
+#ifndef CALLIGRUS_ANDROID_APP
     if (shown[kTbSlides]) {
         start(kTbSlides);
         if (ImGui::Button("Slides")) ui.slides_request = true;
@@ -1295,7 +1296,7 @@ static void draw_toolbar(DocState& st, UiState& ui, ConfigFile& conf, const Them
     // The file name, with whatever room is left (all of it on a window wide enough). With the "more" button (a phone) the
     // bar has no name: it is the first line of the menu instead (spec 35).
     std::string label = st.path.empty() ? "built-in demo — open a file with Ctrl+O or drop one here" : display_path(st.path);
-#ifdef __ANDROID__  // (the app's own copy of the document sits in a long private path: show the name)
+#ifdef CALLIGRUS_ANDROID_APP  // (the app's own copy of the document sits in a long private path: show the name)
     label = st.path.empty() ? "built-in demo" : to_utf8(st.path.filename());
 #endif
     if (st.live) label = (st.live_path.empty() ? st.live_id : display_path(st.live_path)) + (st.live_open ? " (live)" : "");
@@ -1309,7 +1310,7 @@ static void draw_toolbar(DocState& st, UiState& ui, ConfigFile& conf, const Them
         // The name gets the room left before the right edge and is shortened in the middle with an ellipsis when it does not
         // fit; with room for fewer than 3 characters it is left out (spec 35).
         const float room = limit - ((ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x) + sep_w);  // (the cursor is back at the line start after the last item)
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         const bool fit_label = true;
 #else
         const bool fit_label = false;  // (a desktop window keeps drawing the whole name: the window edge cuts it, as the references show)
@@ -1523,7 +1524,7 @@ static TabBarResult draw_tab_bar(const std::vector<TabLabel>& tabs, size_t activ
     const ImVec2 row_min(area_x, top), row_max(area_x + area_w, top + row_h);
     if (ImGui::IsMouseHoveringRect(row_min, row_max) && ImGui::GetIO().MouseWheel != 0 && !ImGui::GetIO().KeyCtrl)
         ui.tab_scroll -= ImGui::GetIO().MouseWheel * 48.0f * scale;
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
     if (touch) {  // a finger drags the row sideways (and flings it); not under a popup or the settings window, which own the fingers
         const bool covered = ui.settings_open || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
         if (covered) android_shell::set_tab_strip(0, 0, 0, 0);
@@ -1602,7 +1603,7 @@ static TabBarResult draw_tab_bar(const std::vector<TabLabel>& tabs, size_t activ
     return res;
 }
 
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
 // What the Android tab panel asked for this frame.
 struct TabListResult {
     int switch_to = -1;
@@ -2213,7 +2214,7 @@ static void draw_lightbox(DocState& st, const Fonts& fonts, const Theme& theme, 
         st.lbv.trim_src.clear();
     }
     if (!st.lightbox) {
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         shell::set_lightbox_back(false);
         android_shell::set_lightbox_touch(false);
 #endif
@@ -2238,7 +2239,7 @@ static void draw_lightbox(DocState& st, const Fonts& fonts, const Theme& theme, 
     dl->AddRectFilled(o, ImVec2(o.x + sz.x, o.y + sz.y), IM_COL32(0, 0, 0, 204));
     bool close = false;
     bool pending = false;  // something is still to happen on its own (a delayed close, the sharp bitmap): keep drawing
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
     shell::set_lightbox_back(true);  // (Back closes it, spec 35; fingers belong to it)
     android_shell::set_lightbox_touch(true);
     if (shell::take_lightbox_back()) close = true;
@@ -2250,7 +2251,8 @@ static void draw_lightbox(DocState& st, const Fonts& fonts, const Theme& theme, 
     const MathTex* nat_d = nullptr;
     if (lb.zoom == 1) {
         const std::u8string u8(lb.zoom_src.begin(), lb.zoom_src.end());
-        if ((img = image_get(fs::path(u8)))) nat_w = img->w, nat_h = img->h;
+        // (a picture inside the text, a data: URI, is named by its key: render.cpp's draw_images loaded it)
+        if ((img = datauri::is_key(lb.zoom_src) ? image_get_key(lb.zoom_src) : image_get(fs::path(u8)))) nat_w = img->w, nat_h = img->h;
     } else if ((nat_d = diagram_get(lb.zoom_src, 1.05f * scale))) {
         nat_w = nat_d->px_w / scale, nat_h = nat_d->px_h / scale;
         v.base_scale = 1.05f * scale;
@@ -2277,7 +2279,7 @@ static void draw_lightbox(DocState& st, const Fonts& fonts, const Theme& theme, 
         if (ImGui::IsKeyPressed(ImGuiKey_Equal) || ImGui::IsKeyPressed(ImGuiKey_KeypadAdd)) zoom_about(win_mid, nav::kLightboxKeyStep);
         if (ImGui::IsKeyPressed(ImGuiKey_Minus) || ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract)) zoom_about(win_mid, 1.0f / nav::kLightboxKeyStep);
         if (ImGui::IsKeyPressed(ImGuiKey_0, false) || ImGui::IsKeyPressed(ImGuiKey_Keypad0, false)) v.zoom = 1.0f, v.pan = ImVec2(0, 0), v.zoom_at = now;
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         {  // two fingers zoom about their midpoint (which also pans), one finger pans
             const android_shell::LightboxTouch t = android_shell::take_lightbox_touch();
             if (t.zoom != 1.0f) zoom_about(ImVec2(t.focus_x - t.dx, t.focus_y - t.dy), t.zoom);
@@ -2640,7 +2642,7 @@ static void draw_binary_note(DocState& st, const Theme& theme, float scale) {
 }
 
 // The scrolling document view. Returns the outline found while drawing.
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
 static bool g_touch_ui_only = false;  // the settings window is open: every finger belongs to its widgets
 // The pinch gesture (spec 35): scale `s` since the fingers came down, about `from` (where they were), moved to `to`.
 static struct PinchGesture {
@@ -2769,7 +2771,7 @@ static std::vector<OutlineEntry> draw_document(DocState& st, FindState& find, na
     ImGui::PushStyleColor(ImGuiCol_ChildBg, theme.bg);  // the document's own background (toolbar/outline: ui.panel)
     ImGui::BeginChild("doc", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleColor();
-#ifdef __ANDROID__  // fingers that start here scroll and zoom the document (spec 35); not under a popup or the settings window
+#ifdef CALLIGRUS_ANDROID_APP  // fingers that start here scroll and zoom the document (spec 35); not under a popup or the settings window
     android_shell::set_doc_region(ImGui::GetWindowPos().x, ImGui::GetWindowPos().y, ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
                                   ImGui::GetWindowPos().y + ImGui::GetWindowHeight(),
                                   g_touch_ui_only || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel));
@@ -2837,7 +2839,7 @@ static std::vector<OutlineEntry> draw_document(DocState& st, FindState& find, na
     RenderResult r = render_document(doc_dl, st.doc, fonts, theme, origin, col_w, st.cache,
                                      st.version, view_top, view_bottom, base_dir(st), st.runs, st.sel.range(),
                                      ImGui::GetColorU32(ImGuiCol_TextSelectedBg), opts);
-#ifdef __ANDROID__  // wide code blocks and formulas: a sideways finger drag on them scrolls them (spec 35)
+#ifdef CALLIGRUS_ANDROID_APP  // wide code blocks and formulas: a sideways finger drag on them scrolls them (spec 35)
     {
         std::vector<android_shell::HScrollBlock> hb;
         for (const HBlock& b : r.hblocks) hb.push_back({b.min.x, b.min.y, b.max.x, b.max.y, b.key});
@@ -3545,7 +3547,7 @@ static void install_input_callbacks(GLFWwindow* w) {
     glfwSetWindowFocusCallback(w, [](GLFWwindow*, int) { g_input = true; });
     // A display change (lock + Remote Desktop, a monitor moved or unplugged) changes the DPI scale and the framebuffer
     // size, sometimes while the window is hidden: wake the loop so the frame reconciles them (see `monitor_scale`).
-#ifndef __ANDROID__  // (Android: a density change arrives as a configuration change, which wakes the loop by itself)
+#ifndef CALLIGRUS_ANDROID_APP  // (Android: a density change arrives as a configuration change, which wakes the loop by itself)
     glfwSetWindowContentScaleCallback(w, [](GLFWwindow*, float, float) { g_input = true; });
     glfwSetFramebufferSizeCallback(w, [](GLFWwindow*, int, int) { g_input = true; });
 #endif
@@ -3585,7 +3587,7 @@ static std::vector<nav::KeyInput> collect_keys() {
 // (a .desktop file) and the icons, under the user's XDG data folders (platform_linux.cpp).
 static int run_registration(bool add) {
     const fs::path exe = platform::exe_path();
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(CALLIGRUS_ANDROID_APP)
     static const char* const kIconSvg = "icons/hicolor/scalable/apps/calligrus.svg";
     static const char* const kIconPng = "icons/hicolor/256x256/apps/calligrus.png";
     std::string message, err;
@@ -3597,7 +3599,14 @@ static int run_registration(bool add) {
     } else if (!desktop || !svg || !png) {
         err = "the desktop entry or the icons are missing from this build";
     } else {
-        err = platform::register_desktop(exe, *desktop, {{kIconSvg, *svg}, {kIconPng, *png}}, message);
+        // Termux's launcher script (packaging/termux/calligrus-wrapper.sh) names itself in CALLIGRUS_LAUNCHER: the menu
+        // entry then starts that script (with its GPU setup), not the program it runs.
+        fs::path program = exe;
+        if (const char* launcher = std::getenv("CALLIGRUS_LAUNCHER"); launcher && launcher[0]) {
+            std::error_code ec;
+            if (fs::path(launcher).is_absolute() && fs::is_regular_file(launcher, ec)) program = launcher;
+        }
+        err = platform::register_desktop(program, *desktop, {{kIconSvg, *svg}, {kIconPng, *png}}, message);
     }
     if (err.empty()) platform::print_cli(message);
     else platform::print_cli("Error: " + err);
@@ -3666,7 +3675,7 @@ static const char* kHelp =
     "without a ~/.config folder); CALLIGRUS_CONFIG points to another file. The first screen\n"
     "of the app lists the keys. More: https://github.com/theKAOSSphere/calligrus";
 
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
 int calligrus_main() {  // (called by android_main)
 #else
 int main() {
@@ -3788,7 +3797,7 @@ int main() {
 
     // ImGui's GL3 backend draws everything on the GPU. Desktop: the best context there is (open_gl_window, hidden until the
     // theme is applied); Android: OpenGL ES 3.0 from the window layer.
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     GLFWwindow* window = glfwCreateWindow(1100, 800, "Calligrus", nullptr, nullptr);
     if (!window) return 1;
@@ -3821,7 +3830,7 @@ int main() {
 #pragma warning(suppress : 4996)  // MSVC: getenv is fine (read once, at start-up)
         if (const char* v = std::getenv("CALLIGRUS_MAX_TEXTURE"); v && *v) cap = std::min(real, std::max(256, std::atoi(v)));
         glcaps::set_max_texture(cap);
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         trace::log("OpenGL ES context, max texture %d (driver says %d)", glcaps::max_texture(), real);
 #else
         trace::log("OpenGL context: %s, GLSL \"%s\"; %s / %s; max texture %d (driver says %d)", g_gl_level->name, g_glsl_version,
@@ -4032,7 +4041,7 @@ int main() {
         auto demo = resource("demo.md");
         st.set_doc(md::parse(demo ? *demo : std::string_view(kSample)));
     };
-    #ifdef __ANDROID__
+    #ifdef CALLIGRUS_ANDROID_APP
     state.keep_single_tab = true;  // (a killed process comes back to its document: spec 35)
     const size_t min_restore = 1;
 #else
@@ -4060,7 +4069,7 @@ int main() {
     std::vector<OutlineEntry> outline;
     auto last_poll = Clock::now();
     int extra_frames = 2;
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
     bool android_idle = false;      // as of the last frame: nothing is moving into place (see the power notes in spec 35)
     bool render_deadline = false;   // the wait was cut short by a deadline that needs a frame (not just the config write)
     double quiet_until = 0;         // after input, frames keep coming a little while (hover delays, tooltips)
@@ -4123,7 +4132,7 @@ int main() {
     PresenterWindow presenter;
     auto presenter_open = [&] {
         ImGuiContext* main_ctx = ImGui::GetCurrentContext();
-#ifndef __ANDROID__
+#ifndef CALLIGRUS_ANDROID_APP
         apply_gl_hints(*g_gl_level);  // (the same context kind as the main window, which it shares objects with)
 #endif
         glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
@@ -4262,7 +4271,7 @@ int main() {
         remember_scroll();
         for_waiting([&](Tab& t) { remember_scroll_of(t.st, t.slides); });
         sync_state_tabs();
-#ifdef __ANDROID__  // (the app keeps the newest private copies only: the open tabs' count as new)
+#ifdef CALLIGRUS_ANDROID_APP  // (the app keeps the newest private copies only: the open tabs' count as new)
         for (const std::string& t : state.tabs) {
             const fs::path dir = fs::path(std::u8string(t.begin(), t.end())).parent_path();
             std::error_code ec;
@@ -4275,7 +4284,7 @@ int main() {
         }
         save_state_guarded(state_file, state, conf.cfg.remember_window);
     };
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
     // The app may be killed once it is in the background: flush the config and the state file when it goes (spec 35).
     android_shell::set_background_hook([&] {
         trace::log("background: writing %zu pending config keys and the state file", conf.pending.size());
@@ -4337,7 +4346,7 @@ int main() {
     };
     auto close_tab = [&](size_t i) {
         if (g_editor || i >= tabs.size()) return;
-#ifdef __ANDROID__  // the closed tab's source need not stay readable (unless another tab shows the same one): spec 35
+#ifdef CALLIGRUS_ANDROID_APP  // the closed tab's source need not stay readable (unless another tab shows the same one): spec 35
         if (!tab_doc(i).path.empty()) {
             std::string list = to_utf8(tab_doc(i).path) + "\n";
             for (size_t k = 0; k < tabs.size(); k++)
@@ -4372,7 +4381,7 @@ int main() {
         sync_state_tabs();
         save_state_guarded(state_file, state, conf.cfg.remember_window);
     };
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
     // The document of tab `i` becomes the file `to` (the same document read again from its source), keeping the place in it.
     auto replace_tab_doc = [&](size_t i, const fs::path& to) {
         DocState& d = i == active_tab ? st : tabs[i]->st;
@@ -4454,7 +4463,7 @@ int main() {
         switch_tab(first_tab);
         if (!skipped_crashed.empty())
             st.error = skipped_crashed + " was not reopened because it crashed the app last time";  // (the error row: stays until dismissed)
-#ifdef __ANDROID__  // the restored copies are as they were; Java re-reads the originals it may still read (spec 35)
+#ifdef CALLIGRUS_ANDROID_APP  // the restored copies are as they were; Java re-reads the originals it may still read (spec 35)
         if (restore_tabs) {
             std::string list;
             for (size_t i = 0; i < tabs.size(); i++)
@@ -5073,14 +5082,14 @@ int main() {
         // Sleep until input arrives (or a timeout, so live reload and the
         // config writer still run), but keep drawing while things move.
         bool busy = st.animating || autoscroll.active() || extra_frames > 0;
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         busy = busy || android_shell::touch_busy();  // (a finger down, a fling, a tap being delivered)
 #endif
         if (g_script_mode) {
             if (!script_pump()) break;
             glfwPollEvents();
         } else if (busy) glfwPollEvents();
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         else if (!android_shell::legacy_power()) {
             // Spec 35 (power): sleep until input / a job / a real deadline wakes us; no timer when nothing is due.
             double timeout = 1e9;  // (the window layer waits without a timeout)
@@ -5119,7 +5128,7 @@ int main() {
         }
         const double now = glfwGetTime();
         frame_ms = trace::now_ms();
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         if (!g_script_mode && !android_shell::legacy_power()) {
             const bool woken = android_shell::consume_woken();  // input, a job, a window event: not just a timer
             if (woken) quiet_until = now + 1.0;
@@ -5166,7 +5175,7 @@ int main() {
             g_dropped.clear();
             for (const std::string& d : dropped) open_file(fs::path(std::u8string(d.begin(), d.end())), "", kDropInNewTab);
         }
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         // A document that Java re-read from its original (spec 35): it takes the place of the tab that shows the old copy.
         while (auto r = android_shell::take_replacement()) {
             const fs::path from(std::u8string(r->first.begin(), r->first.end())), to(std::u8string(r->second.begin(), r->second.end()));
@@ -5191,7 +5200,7 @@ int main() {
             normal_frame_t = t;
             tracked = true;
         }
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         // Opened files are local copies, the config and themes are ours: nothing to watch. Only the night mode can change.
         if (!android_shell::legacy_power()) system_dark = platform::system_prefers_dark();
         if (android_shell::legacy_power() && Clock::now() - last_poll > std::chrono::seconds(1)) {
@@ -5362,7 +5371,7 @@ int main() {
             g_max_width = float(cfg.max_width);
         }
         const float doc_scale = fonts.scale;  // pixels per point in the document: DPI x zoom
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         const float scale = dpi;  // the toolbar and widgets keep their size: only the document zooms (spec 35)
 #else
         const float scale = doc_scale;  // (the toolbar zooms too, like egui)
@@ -5371,7 +5380,7 @@ int main() {
         if (applied_style != style_key) {
             apply_style(theme, scale);
             platform::set_dark_title_bar(native_window(window), theme.dark);
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
             android_shell::set_light_bars(!theme.dark);  // (status bar icons that show on this theme)
 #endif
             applied_style = style_key;
@@ -5484,7 +5493,7 @@ int main() {
             }
         }
 
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         {  // Fingers on the document (spec 35): a drag and a fling scroll, a pinch zooms.
             g_touch_ui_only = ui.settings_open;  // (the tab list is a popup: the document is covered for that already)
             android_shell::set_raw_touch(ui.settings_open);
@@ -5745,7 +5754,7 @@ int main() {
         // One window covering the whole OS window.
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         ImVec2 work_pos = vp->WorkPos, work_size = vp->WorkSize;
-#ifdef __ANDROID__  // the system bars and the camera cut-out are not ours: the window sits inside them
+#ifdef CALLIGRUS_ANDROID_APP  // the system bars and the camera cut-out are not ours: the window sits inside them
         {
             const android_shell::Insets in = android_shell::insets();
             work_pos.x += in.left, work_pos.y += in.top;
@@ -5753,7 +5762,7 @@ int main() {
             ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), ImVec2(io.DisplaySize.x, work_pos.y), ImGui::GetColorU32(ImGuiCol_WindowBg));  // (under the status bar)
         }
 #endif
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         {  // a narrow screen (a phone held upright, under 600 dp) starts with the outline hidden: it would take half of it
             static bool outline_decided = false;
             if (!outline_decided && work_size.x > 0) {
@@ -5781,7 +5790,7 @@ int main() {
         const bool bare = slides.on || pg.on;  // (slides and the page export have no panels)
         const float bar_h = bare ? 0.0f : ImGui::GetFrameHeight() + 2 * pad_y + std::floor(2.0f * scale);  // (slides: no toolbar)
         ui.tab_count = tabs.size();
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         // (spec 35: at least 840 dp wide, Material's "expanded" width, and 480 dp tall: a tablet held sideways, not upright, and not a phone
         // held sideways, whose 411 dp of height are too few to give 52 dp to a second bar)
         ui.tab_strip = work_size.x >= 840.0f * scale && work_size.y >= 480.0f * scale;
@@ -5800,7 +5809,7 @@ int main() {
             return labels;
         };
         // The tab bar (spec 34): a second panel as tall as the toolbar, with 2 or more tabs.
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         // (spec 35: a wide window, a tablet held sideways, has the strip, with fingers' sizes; a narrow one has the toolbar's tabs button and its panel)
         const bool show_tabs = !bare && ui.tab_strip;
         const float tab_h = show_tabs ? std::max(bar_h, std::round(52.0f * scale)) : 0.0f;
@@ -5809,12 +5818,12 @@ int main() {
         const float tab_h = show_tabs ? bar_h : 0.0f;
 #endif
         TabBarResult tab_click;
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         if (!show_tabs) android_shell::set_tab_strip(0, 0, 0, 0);
 #endif
         if (show_tabs) {
             const std::vector<TabLabel> labels = tab_labels();
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
             tab_click = draw_tab_bar(labels, active_tab, ui, theme, fonts, work_pos.y + bar_h, tab_h, pad_x, pad_y, scale, true);
             if (tab_click.add) platform::open_file_dialog(native_window(window));  // (the answer arrives as a document: a new tab)
 #else
@@ -5828,7 +5837,7 @@ int main() {
         const float line_y = std::round(work_pos.y + bar_h) - 1.0f;
         if (!bare) frame_dl->AddRectFilled(ImVec2(work_pos.x, line_y), ImVec2(work_pos.x + work_size.x, line_y + 1.0f), sep);
 
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         // A tab restored from its private copy because the original could not be read again (spec 35): a thin note with "Reopen".
         if (!bare && st.stale_copy && !st.path.empty()) {
             const float h = std::round(36.0f * scale);
@@ -5994,7 +6003,7 @@ int main() {
             extra_frames = std::max(extra_frames, 3);
         }
 
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         if (!bare) {  // the tab list (spec 35), drawn last in the window: its answers are applied now that it is drawn
             const TabListResult tl = draw_tab_panel(tab_labels(), active_tab, ui, theme, fonts, work_pos, work_size, scale);
             if (tl.close >= 0) close_tab(size_t(tl.close));
@@ -6055,10 +6064,14 @@ int main() {
             script_idle = !st.animating && !autoscroll.active() && extra_frames == 0 && st.restore_y < 0 && st.pending_anchor.empty() &&
                           st.scroll_to < 0 && !st.sync_pending && !st.sync_reapply && fonts_ready && !sys_busy(conf.cfg) &&
                           st.bar_wake == 0;  // `settle` waits for the scrollbar to hide again (spec 24)
+            // ImGui fades a modal's background dim in and out over real time (DimBgRatio, io.DeltaTime): a shot taken
+            // mid-fade would depend on the machine's speed. Wait until it is fully on (1) or off (0).
+            const float dim_ratio = ImGui::GetCurrentContext()->DimBgRatio;
+            script_idle = script_idle && (dim_ratio == 0.0f || dim_ratio == 1.0f);
             if (!script_idle) std::this_thread::sleep_for(std::chrono::milliseconds(8));  // animations use real time
         } else {
             glfwSwapBuffers(window);
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
             shown_frames++;
             android_idle = !st.animating && !autoscroll.active() && st.restore_y < 0 && st.pending_anchor.empty() && st.scroll_to < 0 && !st.sync_pending &&
                            !st.sync_reapply && fonts_ready && !(conf.cfg.system_fallback && (sys_check || !sys_missing.empty())) && !st.zoom_anchor;
@@ -6073,7 +6086,7 @@ int main() {
                            fonts_load_ms, trace::now_ms() - frame_ms);
                 fonts_applied = -1;
             }
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
             if (g_pstat.on) {
                 const double end = glfwGetTime();
                 g_pstat.frames++;
@@ -6092,7 +6105,7 @@ int main() {
             pacer.pace();
         }
     }
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
     android_shell::set_background_hook(nullptr);
 #endif
     presenter_close();

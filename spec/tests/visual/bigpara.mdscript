@@ -1,0 +1,10 @@
+# A paragraph of 110 KB (spec 37: a saved web page can have one, minified CSS pasted into a list item): only the lines in view are
+# laid out, drawn and recorded. The view is scrolled into the middle of it; the painted runs stay about a hundred a frame (the storage's room at most 1500, which the first frame after `open` fills: every block is drawn once while no height is known; the paragraph alone has about 5000 runs).
+size 900 600
+open bigpara.md
+settle
+keys pagedown pagedown pagedown pagedown pagedown pagedown pagedown pagedown pagedown pagedown
+keys pagedown pagedown pagedown pagedown pagedown pagedown pagedown pagedown pagedown pagedown
+settle
+shot middle.png
+expect-runs 1500

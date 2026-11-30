@@ -1,0 +1,7 @@
+# Pictures given inside the text as data: URIs (spec 12): Markdown and HTML images, PNG and WebP, base64 with line breaks;
+# a bad one is a label; a click on one zooms it like a file's.
+size 700 620
+open data-images.md
+shot page.png
+click 80 190
+shot zoomed.png

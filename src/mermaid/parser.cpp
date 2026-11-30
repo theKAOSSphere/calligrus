@@ -1139,7 +1139,10 @@ void validate(const std::string& input) {
                     for (const char* pat : {"-->>", "--x", "--)", "-->", "->>", "->", "-x", "-)"}) {
                         size_t at = before.find(pat);
                         if (at == std::string::npos) continue;
-                        for (const std::string& name : {trim(before.substr(0, at)), trim(before.substr(at + std::strlen(pat)))}) {
+                        // `A->>+B` / `B-->>-A`: the activation marker sits between the arrow and the name, not in it.
+                        std::string rhs = trim(before.substr(at + std::strlen(pat)));
+                        if (!rhs.empty() && (rhs[0] == '+' || rhs[0] == '-')) rhs = trim(rhs.substr(1));
+                        for (const std::string& name : {trim(before.substr(0, at)), rhs}) {
                             if (name.empty()) continue;
                             if (std::find(declared.begin(), declared.end(), name) == declared.end())
                                 throw ParseError("unknown participant " + name);
@@ -1260,16 +1263,22 @@ std::pair<std::string, std::optional<std::string>> split_label(const std::string
     return {trim(input), std::nullopt};
 }
 
+// Arrowhead of a sequence message: a filled arrow, an open one (`-)`, mermaid.js "async") or a cross at the receiver (`-x`).
+enum class SequenceHead { Filled, Open, Cross };
+
 struct SequenceMessage {
     std::string from, to;
     std::optional<std::string> label;
     EdgeStyle style;
     std::optional<SequenceActivationKind> activation;
+    SequenceHead head = SequenceHead::Filled;
 };
 
 std::optional<SequenceMessage> parse_sequence_message(const std::string& line) {
+    // The `--)` / `--x` tokens must precede `-)` / `-x` (they contain them).
     static const char* tokens[] = {"-->>+", "->>+", "-->+", "->+", "-->>-", "->>-", "-->-", "->-", "<--+", "<-+",
-                                   "<--",   "<-",   "-->>", "->>", "-->",   "->"};
+                                   "<--",   "<-",   "-->>", "->>", "-->",   "->",    "--)+", "--)-", "--)",  "--x+",
+                                   "--x-",  "--x",  "-)+",  "-)-", "-)",    "-x+",   "-x-",  "-x"};
     for (const char* tk : tokens) {
         std::string token = tk;
         size_t pos = line.find(token);
@@ -1284,10 +1293,11 @@ std::optional<SequenceMessage> parse_sequence_message(const std::string& line) {
         std::string trimmed = lstrip_char(token, '<');
         while (!trimmed.empty() && (trimmed.back() == '+' || trimmed.back() == '-')) trimmed.pop_back();
         EdgeStyle style = starts_with(trimmed, "--") ? EdgeStyle::Dotted : EdgeStyle::Solid;
+        SequenceHead head = trimmed.back() == ')' ? SequenceHead::Open : trimmed.back() == 'x' ? SequenceHead::Cross : SequenceHead::Filled;
         std::optional<SequenceActivationKind> activation;
         if (token.back() == '+') activation = SequenceActivationKind::Activate;
         else if (token.back() == '-') activation = SequenceActivationKind::Deactivate;
-        return SequenceMessage{from, to, label, style, activation};
+        return SequenceMessage{from, to, label, style, activation, head};
     }
     return std::nullopt;
 }
@@ -1464,10 +1474,18 @@ Graph parse_sequence_diagram(const std::string& input) {
             e.to = msg->to;
             e.label = msg->label;
             e.directed = true;
-            e.arrow_end = true;
             e.style = msg->style;
+            // `-)`: open arrowhead at the receiver; `-x`: an X at the receiver instead of an arrowhead (mermaid.js).
+            e.arrow_end = msg->head != SequenceHead::Cross;
+            if (msg->head == SequenceHead::Open) e.arrow_end_kind = EdgeArrowhead::OpenTriangle;
+            if (msg->head == SequenceHead::Cross) e.end_decoration = EdgeDecoration::Cross;
             g.edges.push_back(std::move(e));
-            if (msg->activation) g.sequence_activations.push_back({g.edges.back().to, g.edges.size() - 1, *msg->activation});
+            // Mermaid: `A->>+B` activates the receiver B; `B-->>-A` deactivates the sender B (mermaid-rs-renderer
+            // deactivates the receiver instead, see PORTING.md "Deviations").
+            if (msg->activation) {
+                const std::string& who = *msg->activation == SequenceActivationKind::Activate ? msg->to : msg->from;
+                g.sequence_activations.push_back({who, g.edges.size() - 1, *msg->activation});
+            }
         }
     }
     while (!open_frames.empty()) {

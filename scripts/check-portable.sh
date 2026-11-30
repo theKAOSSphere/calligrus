@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Checks that a Linux build runs on an old distribution (the release is built on Ubuntu 22.04, glibc 2.35):
-#   scripts/check-portable.sh <executable> [max glibc version, default 2.35]
+# Checks that a Linux build runs on an old distribution (the release is built in manylinux_2_28, glibc 2.28):
+#   scripts/check-portable.sh <executable> [max glibc version, default 2.28]
 # Fails (exit 1) when
-#   - readelf -d lists a NEEDED library other than libc, libm and what glibc 2.35 still keeps apart (libdl, libpthread,
+#   - readelf -d lists a NEEDED library other than libc, libm and what glibc 2.28 still keeps apart (libdl, libpthread,
 #     librt, the dynamic loader): no libstdc++, libgcc_s, libOpenGL, libGL, libX11...;
 #   - objdump -T lists a GLIBC_ symbol version above the maximum, or any GLIBCXX_ / CXXABI_ version (the C++ runtime has to
 #     be linked in statically).
 # Prints both lists either way. (Plain sh tools only: awk, sort.)
 set -u
 exe="${1:?usage: check-portable.sh <executable> [max glibc version]}"
-max="${2:-2.35}"
+max="${2:-2.28}"
 fail=0
 
 echo "== NEEDED libraries of $exe"

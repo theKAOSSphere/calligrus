@@ -47,6 +47,16 @@ const std::vector<std::string> kRendersWhereRustRejects = {"class-a04-stereo"};
 // Sankey goldens whose layout Calligrus deliberately does differently (d3-sankey like mermaid.js; PORTING.md, "Deviations").
 const std::vector<std::string> kSankeyDeviates = {"sankey-torture", "sankey-t-basic", "exp-sankey-energy", "bench-sankey-medium"};
 
+// Sequence goldens with a `-` activation shorthand: Calligrus deactivates the sender (mermaid.js), the crate the receiver.
+const std::vector<std::string> kActivationDeviates = {"s04-activation"};
+
+// Sequence goldens with `-)` / `-x` messages: the crate drops them, Calligrus draws them as mermaid.js does (PORTING.md, "Deviations").
+const std::vector<std::string> kAsyncDeviates = {"s08-dotted-wrap"};
+
+// Sequence goldens whose frame label moved: a section label wider than a narrow frame (a frame of a single self-message)
+// used to be drawn over the frame tag; the frame now widens (sequence.cpp). The golden is the crate's overlapping output.
+const std::vector<std::string> kFrameLabelDeviates = {"s03-frames"};
+
 std::string read_file(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
     std::ostringstream ss;
@@ -327,6 +337,78 @@ void run_deviation_tests() {
         check(rejected, "a line starting with a real arrow is still rejected");
     }
 
+    // 3b. async `-)` / `--)` (open arrowhead) and cross `-x` / `--x` messages, as mermaid.js draws them. The crate drops them
+    // (no token matches), so these checks are Calligrus's own; the goldens that contain them are listed in kAsyncDeviates.
+    {
+        const std::string src = "sequenceDiagram\n"
+                                "    autonumber\n"
+                                "    participant E as Emacs\n"
+                                "    participant C as Calligrus\n"
+                                "    E-)C: {\"type\":\"text\"}\n"
+                                "    E--)C: async dashed\n"
+                                "    E-xC: cross\n"
+                                "    E--xC: dashed cross\n"
+                                "    E-)+C: opens C\n"
+                                "    C--)-E: closes C\n"
+                                "    C-)C: self open\n"
+                                "    C--xC: self cross\n";
+        Graph g = parse_mermaid(src);
+        check(g.edges.size() == 8, "async/cross: all eight messages are drawn");
+        // solid/dashed, open head, cross
+        const bool want[8][3] = {{false, true, false}, {true, true, false}, {false, false, true}, {true, false, true},
+                                 {false, true, false}, {true, true, false}, {false, true, false}, {true, false, true}};
+        bool kinds_ok = g.edges.size() == 8;
+        for (size_t i = 0; kinds_ok && i < 8; ++i) {
+            const Edge& e = g.edges[i];
+            const bool open = e.arrow_end && e.arrow_end_kind == EdgeArrowhead::OpenTriangle;
+            const bool cross = !e.arrow_end && e.end_decoration == EdgeDecoration::Cross;
+            if ((e.style == EdgeStyle::Dotted) != want[i][0] || open != want[i][1] || cross != want[i][2]) kinds_ok = false;
+        }
+        check(kinds_ok, "async/cross: solid or dashed line, open head or X at the receiver, per message");
+        check(g.edges[0].label && *g.edges[0].label == "{\"type\":\"text\"}", "async: the label of E-)C is kept (the reported case)");
+        check(g.sequence_activations.size() == 2 && g.sequence_activations[0].participant == "C" && g.sequence_activations[0].index == 4 &&
+                  g.sequence_activations[0].kind == SequenceActivationKind::Activate && g.sequence_activations[1].participant == "C" &&
+                  g.sequence_activations[1].index == 5 && g.sequence_activations[1].kind == SequenceActivationKind::Deactivate,
+              "async activation: E-)+C opens C, C--)-E closes the sender C (mermaid.js)");
+
+        Layout l = compute_layout(g, Theme{}, LayoutConfig{});
+        bool rows_ok = l.edges.size() == 8;
+        for (size_t i = 0; rows_ok && i + 1 < 7; ++i)
+            if (!(l.edges[i].points.front().second < l.edges[i + 1].points.front().second)) rows_ok = false;
+        check(rows_ok, "async/cross: one row per message, top to bottom (a self-message included)");
+        check(rows_ok && l.edges[0].points.front().first < l.edges[0].points.back().first, "async: E-)C runs from E to C");
+        check(rows_ok && l.edges[5].points.front().first > l.edges[5].points.back().first, "async: C--)-E runs from C to E");
+        check(rows_ok && l.edges[6].points.size() == 4 && l.edges[7].points.size() == 4, "async: self-messages keep the loop shape");
+
+        const std::string svg = render_mermaid_svg(src);
+        auto count_of = [&](const std::string& needle) {
+            size_t n = 0;
+            for (size_t at = svg.find(needle); at != std::string::npos; at = svg.find(needle, at + 1)) ++n;
+            return n;
+        };
+        check(count_of("url(#arrow-open-seq-0)") == 5, "async: open arrowheads on the five `)` messages");
+        check(count_of("stroke-dasharray=\"3 3\"") == 4, "async: dashed lines on the four dashed messages (--) and --x)");
+        check(count_of("M -5 -5 L 5 5 M -5 5 L 5 -5") == 3, "async: an X on the three `x` messages");
+    }
+
+    // 2c. a frame label starts right of the tag box, and the frame widens when the label would reach back into it.
+    {
+        const std::string src = "sequenceDiagram\n"
+                                "    participant A\n"
+                                "    loop every keystroke (150 ms)\n"
+                                "    A->>A: tick\n"
+                                "    end\n";
+        Layout l = compute_layout(parse_mermaid(src), Theme{}, LayoutConfig{});
+        bool ok = l.sequence && l.sequence->frames.size() == 1 && l.sequence->frames[0].section_labels.size() == 1;
+        if (ok) {
+            const SequenceFrameLayout& f = l.sequence->frames[0];
+            const SequenceLabel& s = f.section_labels[0];
+            const float tag_right = f.label_box[0] + f.label_box[2];
+            ok = s.x - s.text.width / 2.0f >= tag_right && s.x + s.text.width / 2.0f <= f.x + f.width;
+        }
+        check(ok, "loop: the long section label starts after the `loop` tag and stays inside the frame");
+    }
+
     // 2. sankey keeps its colours: a colour layer next to the ink mask; other kinds do not.
     {
         const std::string sankey = read_file(fs::path(CALLIGRUS_MERMAID_CORPUS) / "sankey-torture.mmd");
@@ -444,6 +526,70 @@ void run_deviation_tests() {
         const std::string again = render_mermaid_svg(src);
         check(again == plain_svg, "hooks cleared: back to the reference's output");
     }
+
+    // 3. activation shorthand (`A->>+B` activates the receiver B, `B-->>-A` deactivates the sender B, as in mermaid.js).
+    // The reference rejects the bug diagram ("unknown participant '+C'" once participants are declared) and deactivates the
+    // receiver, so these checks are Calligrus's own; the s04 golden is skipped for the same reason (kActivationDeviates).
+    {
+        auto acts = [](const std::string& src) {
+            Layout l = compute_layout(parse_mermaid(src), Theme{}, LayoutConfig{});
+            return l.sequence ? l.sequence->activations : std::vector<SequenceActivationLayout>{};
+        };
+        auto same = [](const std::vector<SequenceActivationLayout>& x, const std::vector<SequenceActivationLayout>& y) {
+            if (x.size() != y.size()) return false;
+            for (size_t i = 0; i < x.size(); ++i)
+                if (x[i].x != y[i].x || x[i].y != y[i].y || x[i].width != y[i].width || x[i].height != y[i].height ||
+                    x[i].participant != y[i].participant || x[i].depth != y[i].depth)
+                    return false;
+            return true;
+        };
+        const std::string bug = R"(sequenceDiagram
+    autonumber
+    participant E as Emacs
+    participant C as Calligrus
+    actor U as You
+    E->>+C: {"type":"open"}
+    loop every keystroke (150 ms)
+        E-)C: {"type":"text"}
+        C-->>C: re-layout
+    end
+    alt Ctrl+click
+        U->>C: click line 42
+        C-->>-E: {"type":"goto","line":42}
+    else Esc
+        U->>C: leave slides
+    end
+    Note over E,C: JSON lines on stdio
+)";
+        bool renders = true;
+        try { render_mermaid_svg(bug); } catch (const std::exception&) { renders = false; }
+        check(renders, "activation shorthand: the bug diagram (declared participants, +/- on arrows) renders");
+        const auto bug_acts = acts(bug);
+        check(bug_acts.size() == 1 && bug_acts[0].participant == "C" && bug_acts[0].depth == 0,
+              "activation shorthand: ->>+C activates C and -->>-E closes C (the sender), nothing for E");
+
+        bool unmatched_ok = true;
+        try { unmatched_ok = acts("sequenceDiagram\nA-->>-B: x\nA->>B: y\n").empty(); } catch (const std::exception&) { unmatched_ok = false; }
+        check(unmatched_ok, "activation shorthand: a deactivation with nothing open is ignored (no crash, no bar)");
+
+        const auto nested = acts("sequenceDiagram\nA->>+B: 1\nA->>+B: 2\nB-->>-A: 3\nB-->>-A: 4\n");
+        check(nested.size() == 2 && nested[0].depth == 1 && nested[1].depth == 0 && nested[0].x > nested[1].x,
+              "activation shorthand: nested activations stack, the inner one offset to the right");
+
+        const auto shorthand = acts("sequenceDiagram\nparticipant A\nparticipant B\nA->>+B: hi\nB-->>-A: ok\n");
+        const auto explicit_lines = acts("sequenceDiagram\nparticipant A\nparticipant B\nactivate B\nA->>B: hi\ndeactivate B\nB-->>A: ok\n");
+        check(shorthand.size() == 1 && same(shorthand, explicit_lines),
+              "activation shorthand: draws the same bar as activate B / deactivate B at the same messages");
+
+        const auto s04 = acts(read_file(fs::path(CALLIGRUS_MERMAID_CORPUS) / "s04-activation.mmd"));
+        const SequenceActivationLayout *s04_b = nullptr, *s04_c = nullptr;
+        for (const auto& a : s04) {
+            if (a.participant == "B") s04_b = &a;
+            if (a.participant == "C") s04_c = &a;
+        }
+        check(s04.size() == 2 && s04_b && s04_c && s04_c->y + s04_c->height < s04_b->y + s04_b->height,
+              "activation shorthand: s04 closes C at its reply (C-->>-B), before B closes at B-->>-A");
+    }
 }
 
 }  // namespace
@@ -525,6 +671,20 @@ int main(int argc, char** argv) {
         // Calligrus lays sankeys out like mermaid.js, not like the crate: nothing to compare with (checked in run_deviation_tests).
         if (std::find(kSankeyDeviates.begin(), kSankeyDeviates.end(), name) != kSankeyDeviates.end()) {
             std::cout << "  lays out like mermaid.js, not like the crate (known deviation, see PORTING.md)\n";
+            continue;
+        }
+        if (std::find(kActivationDeviates.begin(), kActivationDeviates.end(), name) != kActivationDeviates.end()) {
+            std::cout << "  deactivates the sender like mermaid.js, not the receiver like the crate (known deviation, see PORTING.md)\n";
+            continue;
+        }
+
+        if (std::find(kAsyncDeviates.begin(), kAsyncDeviates.end(), name) != kAsyncDeviates.end()) {
+            std::cout << "  draws the -) and -x messages like mermaid.js, the crate drops them (known deviation, see PORTING.md)\n";
+            continue;
+        }
+
+        if (std::find(kFrameLabelDeviates.begin(), kFrameLabelDeviates.end(), name) != kFrameLabelDeviates.end()) {
+            std::cout << "  a frame label is drawn beside its tag (the crate draws it over the tag), known deviation, see PORTING.md\n";
             continue;
         }
 

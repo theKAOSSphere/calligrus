@@ -483,7 +483,7 @@ std::vector<fs::path> FontIndex::system_font_dirs() {
     if (windir.empty()) windir = "C:\\Windows";
     dirs.push_back(windir / "Fonts");
     if (fs::path local = env_path("LOCALAPPDATA"); !local.empty()) dirs.push_back(local / "Microsoft" / "Windows" / "Fonts");
-#elif defined(__ANDROID__)
+#elif defined(CALLIGRUS_ANDROID_APP)
     // The system's own fonts (Roboto, the Noto fonts for Devanagari, Gujarati, CJK, ...), spec 35.
     for (const char* d : {"/system/fonts", "/product/fonts", "/system_ext/fonts"}) dirs.push_back(d);
 #else
@@ -494,6 +494,10 @@ std::vector<fs::path> FontIndex::system_font_dirs() {
     fs::path data_home = env_path("XDG_DATA_HOME");
     if (data_home.empty() && !env_path("HOME").empty()) data_home = env_path("HOME") / ".local" / "share";
     if (!data_home.empty()) dirs.push_back(data_home / "fonts");
+#if defined(__ANDROID__)  // a desktop build on Android's libc (Termux): the system's fonts, and Termux's own prefix
+    for (const char* d : {"/system/fonts", "/product/fonts", "/system_ext/fonts"}) dirs.push_back(d);
+    if (fs::path prefix = env_path("PREFIX"); !prefix.empty()) dirs.push_back(prefix / "share" / "fonts");
+#endif
     if (const char* xdg = std::getenv("XDG_DATA_DIRS")) {
         std::string_view all(xdg);
         for (size_t at = 0; at < all.size();) {

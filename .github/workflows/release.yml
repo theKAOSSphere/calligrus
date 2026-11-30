@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag such as v0.1.0 to publish the packages (Windows, Linux x86-64 and ARM64, signed Android APK) as a DRAFT release.
+# Push a tag such as v0.1.0 to publish the packages (Windows, Linux x86-64 and ARM64, signed Android APK, Termux .deb) as a DRAFT release.
 # The packages are the ones CI built for the tagged commit (ci.yml, artifacts calligrus-*): this workflow waits for
 # that CI run and reuses its artifacts. Without a successful CI run of that commit (CI failed, never ran, or its
 # artifacts expired) the packages are built here, as before, so a release does not depend on CI.
@@ -18,7 +18,7 @@ env:
   CALLIGRUS_DOWNLOAD_DIR: ${{ github.workspace }}/.deps-cache
 
 jobs:
-  # Decides where the packages come from: the newest successful CI run of this commit that still has all four
+  # Decides where the packages come from: the newest successful CI run of this commit that still has all five
   # packages (reuse), or the build jobs below (fallback). Waits up to 40 minutes for a CI run that is still going.
   prepare:
     runs-on: ubuntu-latest
@@ -48,7 +48,7 @@ jobs:
               names=$(gh api "repos/$REPO/actions/runs/$id/artifacts?per_page=100" \
                 --jq '[.artifacts[] | select(.expired | not) | .name] | join(" ")' 2>/dev/null) || names=""
               ok=true
-              for n in calligrus-windows-x64 calligrus-linux-x64 calligrus-linux-arm64 calligrus-android; do
+              for n in calligrus-windows-x64 calligrus-linux-x64 calligrus-linux-arm64 calligrus-android calligrus-termux; do
                 case " $names " in *" $n "*) ;; *) ok=false ;; esac
               done
               if [ "$ok" = true ]; then
@@ -86,10 +86,10 @@ jobs:
     if: always() && needs.prepare.outputs.reuse != 'true'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Cache downloaded libraries
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .deps-cache
           key: deps-windows-${{ hashFiles('cmake/deps.cmake') }}
@@ -121,14 +121,14 @@ jobs:
           Copy-Item editors "$dir\editors" -Recurse
           Compress-Archive -Path $dir -DestinationPath "$name.zip"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: calligrus-windows-x64
           path: calligrus-windows-x64.zip
           retention-days: 90
           if-no-files-found: error
 
-  # Same as the CI job (ci.yml says why Ubuntu 22.04 and GCC 12).
+  # Same as the CI job (ci.yml says why manylinux_2_28).
   linux:
     name: linux (${{ matrix.arch }})
     needs: prepare
@@ -140,33 +140,40 @@ jobs:
         include:
           - arch: x64
             runner: ubuntu-22.04
+            image: quay.io/pypa/manylinux_2_28_x86_64
           - arch: arm64
             runner: ubuntu-22.04-arm
-    env:
-      CC: gcc-12
-      CXX: g++-12
+            image: quay.io/pypa/manylinux_2_28_aarch64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Cache downloaded libraries
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .deps-cache
           key: deps-linux-${{ hashFiles('cmake/deps.cmake') }}
           restore-keys: deps-linux-
 
-      - name: Install build dependencies
+      - name: Build (Release, manylinux_2_28)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential gcc-12 g++-12 pkg-config \
-            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl-dev \
-            libxkbcommon-dev libwayland-dev wayland-protocols libxext-dev
-
-      - name: Build (Release)
-        run: bash build.sh
+          mkdir -p .deps-cache
+          docker run --rm \
+            -v "${{ github.workspace }}:${{ github.workspace }}" \
+            -w "${{ github.workspace }}" \
+            -e CALLIGRUS_DOWNLOAD_DIR="${{ github.workspace }}/.deps-cache" \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            "${{ matrix.image }}" bash -c '
+              set -euo pipefail
+              dnf install -y -q libX11-devel libXrandr-devel libXinerama-devel libXcursor-devel \
+                libXi-devel libXext-devel mesa-libGL-devel libxkbcommon-devel wayland-devel \
+                wayland-protocols-devel ninja-build
+              bash build.sh
+              chown -R "$HOST_UID:$HOST_GID" build .deps-cache
+            '
 
       - name: Check that the build is portable
-        run: bash scripts/check-portable.sh build/calligrus 2.35
+        run: bash scripts/check-portable.sh build/calligrus 2.28
 
       - name: Run the console tests
         run: |
@@ -189,7 +196,7 @@ jobs:
           cp assets/icon/icon-256.png "$name/share/icons/hicolor/256x256/apps/calligrus.png"
           tar czf "$name.tar.gz" "$name"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: calligrus-linux-${{ matrix.arch }}
           path: calligrus-linux-${{ matrix.arch }}.tar.gz
@@ -204,7 +211,7 @@ jobs:
     env:
       ANDROID_NDK_VERSION: 27.2.12479018
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Require the signing secrets
         env:
@@ -215,7 +222,7 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -224,7 +231,7 @@ jobs:
       # Restore here, save right after the build (below): same as the CI job.
       - name: Restore downloaded libraries
         id: deps-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: .deps-cache
           key: deps-android-${{ hashFiles('cmake/deps.cmake') }}
@@ -260,7 +267,7 @@ jobs:
 
       - name: Save downloaded libraries
         if: always() && steps.deps-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: .deps-cache
           key: ${{ steps.deps-cache.outputs.cache-primary-key }}
@@ -270,7 +277,7 @@ jobs:
           mkdir -p dist
           cp android/app/build/outputs/apk/release/app-release.apk "dist/calligrus-android-arm64.apk"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: calligrus-android
           path: dist/calligrus-android-arm64.apk
@@ -281,12 +288,83 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/calligrus-release.jks"
 
-  # Gathers the four packages (from the reused CI run, or from the build jobs above), names them after the tag
+  # Gathers the five packages (from the reused CI run, or from the build jobs above), names them after the tag
   # and creates the draft release. The archives keep the layout of earlier releases: the folder inside is named
   # after the tag (CI packages them without the version).
+  # The Termux package (aarch64), built as in ci.yml.
+  termux:
+    needs: prepare
+    if: always() && needs.prepare.outputs.reuse != 'true'
+    runs-on: ubuntu-latest
+    env:
+      # termux-packages is pinned so that a change there cannot break a build of this repository: bump it on purpose.
+      TERMUX_PACKAGES_REF: 8b37ac883f60b885dc8b91d3de226f013eea706b
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Fetch termux-packages
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/termux/termux-packages.git "$RUNNER_TEMP/termux-packages"
+          git -C "$RUNNER_TEMP/termux-packages" checkout "$TERMUX_PACKAGES_REF"
+
+      # The recipe builds from the checkout (not a download): this repository's tree goes in next to it.
+      - name: Put the recipe and the source in place
+        run: |
+          set -euo pipefail
+          tp="$RUNNER_TEMP/termux-packages"
+          mkdir -p "$tp/packages/calligrus" "$tp/calligrus-src"
+          cp packaging/termux/build.sh "$tp/packages/calligrus/build.sh"
+          tar --exclude=./.git --exclude='./build*' --exclude=./target --exclude=./android/.gradle -cf - . | tar xf - -C "$tp/calligrus-src"
+          mkdir -p "$tp/.deps-cache"
+          chmod -R a+rwX "$tp/.deps-cache"  # (the package builder runs as another user)
+
+      - name: Restore downloaded libraries
+        id: deps-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/termux-packages/.deps-cache
+          key: deps-termux-${{ hashFiles('cmake/deps.cmake') }}
+          restore-keys: deps-termux-
+
+      - name: Build the package (aarch64)
+        working-directory: ${{ runner.temp }}/termux-packages
+        run: |
+          chmod -R a+rwX .deps-cache  # (after the cache restore: the package builder runs as another user)
+          ./scripts/run-docker.sh ./build-package.sh -i -a aarch64 calligrus
+
+      - name: Save downloaded libraries
+        if: always() && steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/termux-packages/.deps-cache
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
+
+      - name: Name the package
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ls -l "$RUNNER_TEMP/termux-packages/output"
+          deb=""
+          for f in "$RUNNER_TEMP"/termux-packages/output/calligrus_*_aarch64.deb; do deb="$f"; break; done
+          [ -f "$deb" ] || { echo "::error::No calligrus_*_aarch64.deb in the builder's output folder."; exit 1; }
+          cp "$deb" dist/calligrus-termux-aarch64.deb
+          dpkg-deb --info dist/calligrus-termux-aarch64.deb
+          # The program must be in it.
+          dpkg-deb --contents dist/calligrus-termux-aarch64.deb | awk '/usr\/bin\/calligrus$/ { found = 1 } END { exit !found }'
+          ls -l dist
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v6
+        with:
+          name: calligrus-termux
+          path: dist/calligrus-termux-aarch64.deb
+          retention-days: 90
+          if-no-files-found: error
+
   release:
-    needs: [prepare, windows, linux, android]
-    if: always() && (needs.prepare.outputs.reuse == 'true' || (needs.windows.result == 'success' && needs.linux.result == 'success' && needs.android.result == 'success'))
+    needs: [prepare, windows, linux, android, termux]
+    if: always() && (needs.prepare.outputs.reuse == 'true' || (needs.windows.result == 'success' && needs.linux.result == 'success' && needs.android.result == 'success' && needs.termux.result == 'success'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -296,7 +374,7 @@ jobs:
     steps:
       - name: Download the packages of CI run ${{ needs.prepare.outputs.run_id }}
         if: needs.prepare.outputs.reuse == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: calligrus-*
           merge-multiple: true
@@ -306,7 +384,7 @@ jobs:
 
       - name: Download the packages of this run
         if: needs.prepare.outputs.reuse != 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: calligrus-*
           merge-multiple: true
@@ -332,7 +410,9 @@ jobs:
           done
           # Android: the APK is already signed (CI or the build above) and only needs the tag in its name.
           cp calligrus-android-arm64.apk "calligrus-$TAG-android-arm64.apk"
-          rm -f calligrus-windows-x64.zip calligrus-linux-x64.tar.gz calligrus-linux-arm64.tar.gz calligrus-android-arm64.apk
+          # Termux: the .deb, named after the tag.
+          cp calligrus-termux-aarch64.deb "calligrus-$TAG-termux-aarch64.deb"
+          rm -f calligrus-termux-aarch64.deb calligrus-windows-x64.zip calligrus-linux-x64.tar.gz calligrus-linux-arm64.tar.gz calligrus-android-arm64.apk
           ls -l
 
       - name: Install the Android build-tools (apksigner)
@@ -360,3 +440,4 @@ jobs:
             dist/calligrus-*-linux-x64.tar.gz
             dist/calligrus-*-linux-arm64.tar.gz
             dist/calligrus-*-android-arm64.apk
+            dist/calligrus-*-termux-aarch64.deb

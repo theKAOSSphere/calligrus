@@ -121,8 +121,21 @@ void set_blank_missing(bool on);
 // With a Collector, every painted token is reported for text selection and
 // selected parts get a highlight (drawn first, behind the text), find matches too.
 // (Colours come from the theme: find_match / find_current; highlight = selection.)
+//
+// `view` limits the work to the lines in sight (a paragraph thousands of lines tall): a line whose box lies
+// outside [view->top, view->bottom] (screen y) is not drawn, has no link rectangles and is not shaped; it is
+// still reported to `sel` (every run, like a full paint) only when `view->record` is set (the whole text is
+// wanted: copying a selection, a layout of the whole document), otherwise its tokens are only counted
+// (Collector::skip), so the runs after it keep the positions a full paint gives them. With `view->draw`
+// false nothing is drawn at all (a pass that only measures): the runs are all recorded and no vertex is made.
+struct PaintView {
+    float top = -1e30f, bottom = 1e30f;  // screen y range that is drawn
+    bool draw = true;
+    bool record = false;
+};
 void paint(ImDrawList* dl, ImVec2 origin, const Layout& lay, const std::vector<Tok>& toks,
-           const Theme& theme, std::vector<LinkHit>& links, Collector* sel = nullptr, ImU32 highlight = 0);
+           const Theme& theme, std::vector<LinkHit>& links, Collector* sel = nullptr, ImU32 highlight = 0,
+           const PaintView* view = nullptr);
 
 // Find-in-page backgrounds for the run just pushed to sel, over the line box y0..y1.
 void draw_find_highlights(ImDrawList* dl, const Collector& sel, float y0, float y1, const Theme& theme);

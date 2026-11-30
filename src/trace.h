@@ -10,14 +10,14 @@
 #include <cstdlib>
 #include <cstring>
 
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
 #include <android/log.h>
 #endif
 
 namespace trace {
 
 inline bool enabled() {
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
     return true;
 #else
     static const bool on = [] {
@@ -46,7 +46,7 @@ inline void log(const char* fmt, ...) {
     va_start(args, fmt);
     std::vsnprintf(line, sizeof line, fmt, args);
     va_end(args);
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
     __android_log_print(ANDROID_LOG_INFO, "calligrus", "%s", line);
 #else
     static FILE* const out = [] {

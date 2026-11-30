@@ -11,10 +11,34 @@ if(WIN32 AND NOT CALLIGRUS_USE_SYSTEM_LIBS)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
-project(calligrus VERSION 0.5.5 LANGUAGES C CXX)
+project(calligrus VERSION 0.6.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Which "Android" is this? CMake says ANDROID for two different things:
+#   - the APK (android/, Gradle + the NDK toolchain): GameActivity window layer, OpenGL ES 3, touch UI. Gradle passes
+#     -DCALLIGRUS_ANDROID_APP=ON; the NDK's ANDROID_ABI is the fallback. The C++ sources see it as the macro
+#     CALLIGRUS_ANDROID_APP (never as __ANDROID__, which Termux's clang defines as well).
+#   - Termux (a native CMake run on the device, CMAKE_SYSTEM_NAME Android, no NDK toolchain): an ordinary Linux / X11
+#     desktop build over Bionic: GLFW, platform_linux.cpp, the runtime-loaded GL. CALLIGRUS_TERMUX is ON there.
+# CALLIGRUS_LINUX_LIKE: the Linux desktop build (glibc Linux, or Termux).
+if(ANDROID AND (CALLIGRUS_ANDROID_APP OR DEFINED ANDROID_ABI))
+    set(CALLIGRUS_ANDROID_APP ON)
+    add_compile_definitions(CALLIGRUS_ANDROID_APP)
+else()
+    set(CALLIGRUS_ANDROID_APP OFF)
+endif()
+if(ANDROID AND NOT CALLIGRUS_ANDROID_APP)
+    set(CALLIGRUS_TERMUX ON)
+else()
+    set(CALLIGRUS_TERMUX OFF)
+endif()
+if(CALLIGRUS_TERMUX OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(CALLIGRUS_LINUX_LIKE ON)
+else()
+    set(CALLIGRUS_LINUX_LIKE OFF)
+endif()
 
 # Release builds: one section per function and per data object, and the linker drops every one that nothing
 # uses (and folds identical ones), for our code and the downloaded libraries alike (these flags come before
@@ -31,7 +55,7 @@ else()
     if(NOT APPLE)
         string(APPEND CMAKE_EXE_LINKER_FLAGS_RELEASE " -Wl,--gc-sections")
         string(APPEND CMAKE_SHARED_LINKER_FLAGS_RELEASE " -Wl,--gc-sections")
-        if(NOT ANDROID)
+        if(NOT CALLIGRUS_ANDROID_APP)
             string(APPEND CMAKE_EXE_LINKER_FLAGS_RELEASE " -s")
         endif()
     endif()
@@ -43,7 +67,7 @@ endif()
 if(WIN32)
     set(CALLIGRUS_PLATFORM_SRC src/platform.cpp)
     set(CALLIGRUS_PLATFORM_LIBS shell32 comdlg32 dwmapi advapi32)
-elseif(ANDROID)
+elseif(CALLIGRUS_ANDROID_APP)
     set(CALLIGRUS_PLATFORM_SRC src/android/platform_android.cpp)
     set(CALLIGRUS_PLATFORM_LIBS "")
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-unknown-pragmas>)  # MSVC-only `#pragma warning` lines
@@ -55,7 +79,8 @@ else()
     # Portable Linux binary: the C++ runtime is linked in (only libc and libm stay dynamic; GLFW opens X11 / Wayland / EGL
     # itself, and the GL calls go through src/gl_funcs.h), so it runs on any distribution whose glibc is old enough.
     # (Before the targets are created: it applies to the ones made afterwards, tests included.)
-    if(NOT APPLE)
+    # (Not for Termux: its clang links libc++, and the program runs where it was built.)
+    if(NOT APPLE AND NOT CALLIGRUS_TERMUX)
         add_link_options(-static-libstdc++ -static-libgcc)
     endif()
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-unknown-pragmas>)  # MSVC-only `#pragma warning` lines
@@ -94,6 +119,7 @@ set(CALLIGRUS_SOURCES
     ${CALLIGRUS_PLATFORM_SRC}
     src/math.cpp
     src/images.cpp
+    src/datauri.cpp
     src/gl_funcs.cpp
     src/gl_mask.cpp
     src/select.cpp
@@ -112,7 +138,7 @@ set(CALLIGRUS_SOURCES
     src/pdf.cpp
     src/touch.cpp
 )
-if(ANDROID)
+if(CALLIGRUS_ANDROID_APP)
     # The app is a shared library that GameActivity loads (the Java side: android/).
     add_library(calligrus SHARED ${CALLIGRUS_SOURCES})
 else()
@@ -128,7 +154,7 @@ target_link_libraries(calligrus PRIVATE
     imgui::imgui
     md4c::md4c
 )
-if(NOT ANDROID)
+if(NOT CALLIGRUS_ANDROID_APP)
     target_link_libraries(calligrus PRIVATE glfw)
 endif()
 if(WIN32)
@@ -154,7 +180,7 @@ if(MSVC)
 endif()
 
 # The console tools and tests are for desktop builds only.
-if(NOT ANDROID)
+if(NOT CALLIGRUS_ANDROID_APP)
 
 # Console tool that prints the parsed Block/Span tree (parser debugging, no window).
 add_executable(calligrus-dump src/dump.cpp src/model.cpp src/org.cpp ${CALLIGRUS_PLATFORM_SRC})
@@ -240,7 +266,12 @@ if(MSVC)
     target_compile_options(calligrus-glyphdump PRIVATE /utf-8 /W4 /permissive-)
 endif()
 
-endif()  # NOT ANDROID
+add_executable(calligrus-datauri-test src/datauri_test.cpp src/datauri.cpp)
+if(MSVC)
+    target_compile_options(calligrus-datauri-test PRIVATE /utf-8 /W4 /permissive-)
+endif()
+
+endif()  # NOT CALLIGRUS_ANDROID_APP
 
 if(NOT MSVC)
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-unknown-pragmas>)  # MSVC-only `#pragma warning` lines
@@ -251,14 +282,14 @@ include(cmake/highlight.cmake)  # syntax highlighting
 include(cmake/texmath.cmake)    # TeX math engine
 include(cmake/mermaid.cmake)    # pure C++ Mermaid renderer (work in progress, opt-in)
 
-if(ANDROID)
+if(CALLIGRUS_ANDROID_APP)
     include(cmake/android.cmake)  # the Android shell: window, EGL, touch, JNI
 endif()
 
 # No post-build copying: fonts, themes and the demo are inside the exe
 # (cmake/resources.cmake), so build\Release\calligrus.exe runs on its own.
 
-if(NOT ANDROID)
+if(NOT CALLIGRUS_ANDROID_APP)
 
 # Page-break rules tests (console, no window):
 add_executable(calligrus-pages-test src/pages_test.cpp src/pages.cpp)
@@ -298,13 +329,13 @@ if(MSVC)
     target_compile_options(calligrus-filepicker-test PRIVATE /utf-8 /W4 /permissive-)
 endif()
 
-endif()  # NOT ANDROID
+endif()  # NOT CALLIGRUS_ANDROID_APP
 
 # Linux install (`cmake --install build --component calligrus --prefix /usr/local`): the program, its desktop entry for
 # application launchers (rofi's drun, the desktop menus) and the icons. Only calligrus itself, in the "calligrus"
 # component: the fetched libraries bring install rules of their own (headers, static libraries), which are not wanted
 # and are not in this component. The tests and tools are not installed.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+if(CALLIGRUS_LINUX_LIKE)
     include(GNUInstallDirs)
     install(TARGETS calligrus RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT calligrus)
     install(FILES assets/linux/calligrus.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications COMPONENT calligrus)

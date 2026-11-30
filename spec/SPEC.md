@@ -401,7 +401,7 @@ highlighted (`Action::ThemePicker` in `navigation.cpp`; the dropdown itself is `
 - On Linux the libraries are static too (built from source by `cmake/deps.cmake`), and so is the C++ runtime
   (`-static-libstdc++ -static-libgcc`); the executable needs only libc and libm. GLFW opens X11 / Wayland / EGL itself at
   run time, and Calligrus's own OpenGL calls are loaded from the context (§36), so no GL library is linked either. The
-  release builds run on Ubuntu 22.04 / Debian 12 and newer (`scripts/check-portable.sh`, see `BUILDING.md`).
+  release builds run on glibc 2.28 or newer (Debian 10+, Ubuntu 20.04+, RHEL 8+; `scripts/check-portable.sh`, see `BUILDING.md`).
 
 ## 11. Icon, keys, links, history, state file
 
@@ -754,6 +754,7 @@ Calligrus window per editor session shows whichever previewed buffer is current.
 - The shared scripts in `spec/tests/script/` run on Linux and produce same-sized PNGs; pixel differences
   against Windows (font rasterisation) are expected and are why the visual suite keeps per-OS references.
 - Build: `build.sh` (see `BUILDING.md`); `scripts/check-linux.sh` builds, runs every test and the visual suite.
+- **Termux** (Android, Bionic libc): the same Linux desktop build, shown by Termux:X11; the GL goes to the device GPU through `virglrenderer-android` (recommended by the package) when it is installed, else software GL (llvmpipe), and `CALLIGRUS_SOFTWARE=1` forces software. The package puts the program at `$PREFIX/libexec/calligrus/calligrus` and a launcher at `$PREFIX/bin/calligrus` (`packaging/termux/calligrus-wrapper.sh`): the launcher starts the virgl server, sets `GALLIUM_DRIVER=virpipe`, and exports `CALLIGRUS_LAUNCHER`, which `--register` writes into the menu entry on Linux-like builds. Released as `calligrus-<tag>-termux-aarch64.deb` (`packaging/termux/build.sh`, built in CI by Termux's package-builder image). It is not the APK (§35): the build (CMake `CALLIGRUS_TERMUX`) takes the Linux path (`platform_linux.cpp`, GLFW, `gl_funcs`), without the static C++ runtime and the glibc portability check. The macro `CALLIGRUS_ANDROID_APP`, set only by the APK build, selects the APK code in `src/`; `__ANDROID__` is never tested, since Termux's compiler defines it too.
 
 ## 20. Visual regression suite
 
@@ -1837,3 +1838,44 @@ The aim is a machine such as a Raspberry Pi 3B (Mesa vc4: OpenGL 2.1 / OpenGL ES
 - **Framebuffer objects**: only script mode (§14) uses them, to render off screen for `shot` and the PDF export. The entry points are looked up by their GL 3.0 / ES 2.0 names, then by the `EXT` names. If neither exists the frames are drawn into the hidden window's own framebuffer, which is resized to the script's size, and `shot` reads that back; a window that cannot have that size (a window larger than the screen; a minimum width) stops the script with a message, which in practice means the PDF export (its paper-sized frames, taller than a screen) needs framebuffer objects, while ordinary scripts and `shot` work. Normal viewing needs no framebuffer objects.
 - **No GL library on Linux**: the 14 OpenGL 1.1 functions Calligrus calls itself (textures, pixel storage, `glReadPixels`, viewport, clear, `glGetString`...) are function pointers, `src/gl_funcs.h`, filled by `gl_funcs_load()` with `glfwGetProcAddress` right after each context is made current (so a context of another kind, the ES 2.0 fallback, loads its own). A context that lacks one is treated like an unusable level. Calls therefore reach the implementation that made the context (the EGL / GLES library under the ES 2.0 fallback), and the executable does not link `libOpenGL`/`libGL`. Windows (opengl32) and Android (GLESv3) link as before and call the functions directly. The presenter window shares the main window's context type, so the pointers serve both.
 - **Test overrides** (read once at start-up): `CALLIGRUS_GL=3.3|3.0|2.1|es2` forces one level and exits with a message if it cannot be created; `CALLIGRUS_MAX_TEXTURE=<n>` pretends the limit is n (at least 256, at most the real one); `CALLIGRUS_MASK_FORMAT=r8|la|rgba` forces the storage of mask textures (a desktop driver that hands out a newer context than the level asked for would never take the two-byte way otherwise); `CALLIGRUS_GL_NO_FBO=1` takes the path without framebuffer objects. The visual suite passes under each of them (with `CALLIGRUS_GL_NO_FBO` all but the PDF exports).
+
+## 37. Huge paragraphs, and pictures inside the text
+
+- **Huge paragraphs** (a saved web page can hold one of hundreds of KB: minified CSS pasted into a list item; a 462 KB file with one
+  line of 394 190 characters took 3.4 GB and minutes at 60 page-downs, because the whole paragraph was shaped, laid out, drawn and
+  recorded every frame while any part of it was on screen). A paragraph with at least **16 KB** of text (`kHugeParagraph`, render.cpp;
+  paragraphs and tight list-item paragraphs, also inside quotes) is *huge*:
+  - **The layout is kept**: its tokens and line breaks (`RenderCache::para`, keyed by the paragraph's spans) are built once and reused
+    every frame while the document, column width, text size, fonts and theme colours are unchanged (a signature of those is stored
+    with the entry; all entries go when the cache key changes). The height cache (`cache.height`) is unchanged: the paragraph's height
+    is its layout's.
+  - **Only the lines in view are shaped, drawn and recorded** (`PaintView`, inline_layout.h: lines whose box lies within the view
+    plus 100 px above and below, `min(margin, 100)`). The other lines make no vertex, no link rectangle and no run: their tokens are only counted
+    (`Collector::skip()`), so the position (block, token, character) of everything after them is what a full paint gives. When the
+    block is inside the selection (`Collector::in_selection()`), every line is still recorded (without being drawn), so copying
+    gets the whole text; a layout of the whole document (`layout_all`: find, the outline, the page breaker, marks) records every run
+    too. Find matches, the current match, selection highlights and links work on the lines in view as before. PDF and page export
+    draw their page's lines (the rest of the paragraph is outside the page). Other paragraphs are painted whole, as before
+    (selecting a paragraph by triple click uses the runs of its painted lines, so on a huge one it takes the lines in view).
+  - **Measuring** (`RenderOptions::measure_only`) a huge paragraph records its runs but draws nothing: no vertex list the size of the
+    text (400 000 glyphs are 30 MB of vertices).
+  - **Long unbreakable runs** wrap as §21 says (after `/ \ _ - . :`, else per character); `fit` cut a word with one copy of the
+    whole word per piece (a 394 KB word of 5 000 pieces held 2 GB); the pieces are now built without it.
+  - Measured on a generated 394 KB document (a list item of minified CSS with base64 fonts; 60 page-downs in script mode): see
+    `spec/tests/visual/bigpara.md` (110 KB, the same kind of text) and `bigpara.mdscript`, which scrolls into the middle of the
+    paragraph, shoots it and expects (`expect-runs 1500`) the painted-run storage to stay small (the first frame after `open` draws
+    every block once, no height being known yet: the old code left room for 5 395 runs, one frame of the paragraph alone has ~100).
+    The script takes 86 s of the 60 page-downs' smooth scroll, whatever the document (a control document of ordinary paragraphs
+    of the same size takes the same time); what the fix removes is the CPU and the memory.
+- **Pictures inside the text** (`data:` URIs): a Markdown image `![alt](data:image/png;base64,...)` or an HTML `<img src="data:...">`
+  (as a picture of its own or in a row of pictures; in a paragraph with text only the alt text shows, as for every picture) is
+  decoded with the same decoders as a file (stb_image: PNG, JPEG, GIF, BMP; libwebp: WebP) and shown like one: natural size, shrunk to the
+  column, `width=`, the 4096 px and the GL texture limits (§36), a click zooms it (§27; the zoom view finds it by its key). `datauri.h`:
+  `data:[mime][;param]*[;base64],payload`; the payload is percent-decoded (`%0A` breaks a long base64 text into lines; `%20`) and, with
+  `;base64`, base64-decoded (either alphabet, whitespace skipped, padding optional); without `;base64` the bytes are the percent-decoded
+  text. The picture is cached by `datauri::key` (a 128-bit hash of the whole URI: the URI is not kept, copied into a tooltip, or
+  hashed as a string key); a header that says more than 64 Mpixel is refused before anything is allocated. A URI that is malformed, or
+  whose bytes are no picture we decode (SVG is not decoded for files either), is the label `🖼 alt` as before (alt, or "embedded image"
+  when there is none; never the URI), with the tip "could not decode the embedded picture". Slides background pictures (§26) still
+  ignore `data:`. Unit test `calligrus-datauri-test`; visual fixtures `data-images` (a PNG, an HTML WebP, a broken one, a `%0A`-broken
+  WebP, then a click on the PNG to zoom) and `bigpara`.

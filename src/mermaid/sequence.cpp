@@ -731,6 +731,26 @@ Layout compute_sequence_layout(const Graph& graph, const Theme& theme, const Lay
             float frame_pad_x = fmax_(theme.font_size * 0.7f, 11.0f);
             float frame_x = min_center_x - frame_pad_x;
             float frame_width = (max_center_x - min_center_x) + frame_pad_x + theme.font_size * 1.05f;
+            // The frame's own label; the section label of the first section is placed after it (see below).
+            const char* frame_label_text = "alt";
+            switch (frame.kind) {
+                case SequenceFrameKind::Alt: frame_label_text = "alt"; break;
+                case SequenceFrameKind::Opt: frame_label_text = "opt"; break;
+                case SequenceFrameKind::Loop: frame_label_text = "loop"; break;
+                case SequenceFrameKind::Par: frame_label_text = "par"; break;
+                case SequenceFrameKind::Rect: frame_label_text = "rect"; break;
+                case SequenceFrameKind::Critical: frame_label_text = "critical"; break;
+                case SequenceFrameKind::Break: frame_label_text = "break"; break;
+            }
+            TextBlock label_block = measure_sequence_text(frame_label_text, theme, config);
+            float label_box_w = fmax_(label_block.width + theme.font_size * 1.2f, theme.font_size * 3.1f);
+            float label_box_h = fmax_(theme.font_size * 1.25f, 20.0f);
+            // The first section label starts right of the tag box (0.4 em gap) and is clamped inside the frame's right edge
+            // (0.4 em margin). Widen the frame when the label would not fit between the two, so it never reaches back into the tag.
+            if (!frame.sections.empty() && frame.sections.front().label) {
+                float first_w = measure_sequence_text("[" + *frame.sections.front().label + "]", theme, config).width;
+                frame_width = fmax_(frame_width, label_box_w + first_w + theme.font_size * 0.8f);
+            }
 
             float first_y = frame.start_idx < message_ys.size() ? message_ys[frame.start_idx] : message_cursor;
             size_t last_i = frame.end_idx > 0 ? frame.end_idx - 1 : 0;
@@ -746,19 +766,6 @@ Layout compute_sequence_layout(const Graph& graph, const Theme& theme, const Lay
             float frame_y = min_y - top_offset;
             float frame_height = fmax_(max_y - min_y, 0.0f) + top_offset + bottom_offset;
 
-            const char* frame_label_text = "alt";
-            switch (frame.kind) {
-                case SequenceFrameKind::Alt: frame_label_text = "alt"; break;
-                case SequenceFrameKind::Opt: frame_label_text = "opt"; break;
-                case SequenceFrameKind::Loop: frame_label_text = "loop"; break;
-                case SequenceFrameKind::Par: frame_label_text = "par"; break;
-                case SequenceFrameKind::Rect: frame_label_text = "rect"; break;
-                case SequenceFrameKind::Critical: frame_label_text = "critical"; break;
-                case SequenceFrameKind::Break: frame_label_text = "break"; break;
-            }
-            TextBlock label_block = measure_sequence_text(frame_label_text, theme, config);
-            float label_box_w = fmax_(label_block.width + theme.font_size * 1.2f, theme.font_size * 3.1f);
-            float label_box_h = fmax_(theme.font_size * 1.25f, 20.0f);
             float label_box_x = frame_x, label_box_y = frame_y;
             SequenceFrameLayout fl;
             fl.kind = frame.kind;

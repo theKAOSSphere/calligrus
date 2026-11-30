@@ -1,8 +1,8 @@
 name: CI
 
-# Tags (v*) are the release workflow's business. Every run also packages the Windows zip, the Linux tar.gz (x86-64 and ARM64) and the
-# Android APK the way a release ships them (artifacts calligrus-windows-x64, calligrus-linux-x64, calligrus-linux-arm64, calligrus-android,
-# kept 90 days): release.yml reuses them for the tagged commit instead of building again.
+# Tags (v*) are the release workflow's business. Every run also packages the Windows zip, the Linux tar.gz (x86-64 and ARM64), the
+# Android APK and the Termux .deb the way a release ships them (artifacts calligrus-windows-x64, calligrus-linux-x64, calligrus-linux-arm64,
+# calligrus-android, calligrus-termux, kept 90 days): release.yml reuses them for the tagged commit instead of building again.
 on:
   push:
     branches: ['**']
@@ -24,13 +24,13 @@ jobs:
     env:
       SCCACHE_GHA_ENABLED: "true"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # Restore here, save right after the build (below): a failing test must not throw away the
       # freshly downloaded libraries (actions/cache would only save when the whole job succeeds).
       - name: Restore downloaded libraries
         id: deps-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: .deps-cache
           key: deps-windows-${{ hashFiles('cmake/deps.cmake') }}
@@ -53,7 +53,7 @@ jobs:
 
       - name: Save downloaded libraries
         if: always() && steps.deps-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: .deps-cache
           key: ${{ steps.deps-cache.outputs.cache-primary-key }}
@@ -82,7 +82,7 @@ jobs:
           Copy-Item editors "$dir\editors" -Recurse
           Compress-Archive -Path $dir -DestinationPath "$name.zip"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: calligrus-windows-x64
           path: calligrus-windows-x64.zip
@@ -113,7 +113,7 @@ jobs:
 
       - name: Upload the visual report
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: visual-report-windows
           path: |
@@ -121,11 +121,11 @@ jobs:
             spec/tests/visual/out
           if-no-files-found: ignore
 
-  # Linux x86-64 and ARM64 (GitHub's free arm64 runner). Ubuntu 22.04 on purpose: its glibc (2.35) is the oldest the
-  # packages have to run on (Debian 12 has 2.36), and a build on a newer system needs a newer glibc. The C++ runtime is
-  # linked in statically (CMakeLists.txt) and the GL / X11 / Wayland libraries are opened at run time (src/gl_funcs.h,
-  # GLFW), so the only libraries the program needs are libc and libm: scripts/check-portable.sh checks that after the
-  # build. GCC 12 for C++20 (the image's default is GCC 11).
+  # Linux x86-64 and ARM64 (GitHub's free arm64 runner). Built inside the matching manylinux_2_28 container
+  # (AlmaLinux 8, glibc 2.28, gcc-toolset-14) so the packages run on Debian 10+, Ubuntu 20.04+, RHEL 8+ and
+  # newer. The C++ runtime is linked in statically (CMakeLists.txt) and the GL / X11 / Wayland libraries are
+  # opened at run time (src/gl_funcs.h, GLFW), so the only libraries the program needs are libc and libm:
+  # scripts/check-portable.sh checks that after the build (max GLIBC_2.28).
   linux:
     name: linux (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -135,27 +135,25 @@ jobs:
         include:
           - arch: x64
             runner: ubuntu-22.04
+            image: quay.io/pypa/manylinux_2_28_x86_64
             # The visual suite compares with spec/tests/visual/refs/linux (made on x86-64): a mismatch fails the job.
             visual_gates: true
           - arch: arm64
             runner: ubuntu-22.04-arm
-            # Font rasterisation (FreeType, HarfBuzz) can differ in the last bit on ARM, and the x86-64 references are the
-            # only ones there are: on ARM the suite runs and its report is uploaded, but a mismatch does not fail the job
-            # (a failing job would also stop the release from reusing this run's packages). Make it true once it passes.
-            visual_gates: false
+            image: quay.io/pypa/manylinux_2_28_aarch64
+            # Gating: a mismatch fails the job. A modal's background dim fades in over real time (ImGui); script mode
+            # waits for the fade to finish (src/main.cpp), so shots do not depend on the runner's speed.
+            visual_gates: true
     env:
       SCCACHE_GHA_ENABLED: "true"
-      CALLIGRUS_COMPILER_LAUNCHER: sccache
-      CC: gcc-12
-      CXX: g++-12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # Restore here, save right after the build (below): a failing test must not throw away the
       # freshly downloaded libraries (actions/cache would only save when the whole job succeeds).
       - name: Restore downloaded libraries
         id: deps-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: .deps-cache
           key: deps-linux-${{ hashFiles('cmake/deps.cmake') }}
@@ -164,31 +162,54 @@ jobs:
       - name: Compiler cache (sccache)
         uses: mozilla-actions/sccache-action@v0.0.11
 
-      # (cmake and ninja come with the runner image, newer than Ubuntu's own packages.)
-      - name: Install build dependencies
+      - name: Install host test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential gcc-12 g++-12 pkg-config \
-            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl-dev \
-            libxkbcommon-dev libwayland-dev wayland-protocols libxext-dev \
-            xvfb libgl1-mesa-dri python3-pip
-          g++-12 --version | head -n 1
-          cmake --version | head -n 1
-          ldd --version | head -n 1
+          sudo apt-get install -y xvfb libgl1-mesa-dri python3-pip
+          ldd --version | sed -n 1p
 
-      - name: Build (Release)
-        run: bash build.sh
+      - name: Build (Release, manylinux_2_28)
+        run: |
+          mkdir -p .deps-cache
+          SCCACHE_DIR_HOST="$(dirname "$(command -v sccache)")"
+          docker run --rm \
+            -v "${{ github.workspace }}:${{ github.workspace }}" \
+            -v "$SCCACHE_DIR_HOST:/opt/sccache:ro" \
+            -w "${{ github.workspace }}" \
+            -e CALLIGRUS_DOWNLOAD_DIR="${{ github.workspace }}/.deps-cache" \
+            -e SCCACHE_GHA_ENABLED \
+            -e ACTIONS_RESULTS_URL \
+            -e ACTIONS_RUNTIME_TOKEN \
+            -e ACTIONS_CACHE_URL \
+            -e ACTIONS_CACHE_SERVICE_V2 \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            "${{ matrix.image }}" bash -c '
+              set -euo pipefail
+              dnf install -y -q libX11-devel libXrandr-devel libXinerama-devel libXcursor-devel \
+                libXi-devel libXext-devel mesa-libGL-devel libxkbcommon-devel wayland-devel \
+                wayland-protocols-devel ninja-build
+              if /opt/sccache/sccache --version >/dev/null 2>&1; then
+                export PATH="/opt/sccache:$PATH"
+                export CALLIGRUS_COMPILER_LAUNCHER=sccache
+              fi
+              gcc --version | sed -n 1p
+              cmake --version | sed -n 1p
+              ldd --version | sed -n 1p
+              bash build.sh
+              chown -R "$HOST_UID:$HOST_GID" build .deps-cache
+            '
 
       - name: Save downloaded libraries
         if: always() && steps.deps-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: .deps-cache
           key: ${{ steps.deps-cache.outputs.cache-primary-key }}
 
-      # Only libc and libm, no GLIBC_ symbol newer than 2.35, no GLIBCXX_ / CXXABI_: see scripts/check-portable.sh.
+      # Only libc and libm, no GLIBC_ symbol newer than 2.28, no GLIBCXX_ / CXXABI_: see scripts/check-portable.sh.
       - name: Check that the build is portable
-        run: bash scripts/check-portable.sh build/calligrus 2.35
+        run: bash scripts/check-portable.sh build/calligrus 2.28
 
       - name: Run the console tests
         run: |
@@ -212,7 +233,7 @@ jobs:
           cp assets/icon/icon-256.png "$name/share/icons/hicolor/256x256/apps/calligrus.png"
           tar czf "$name.tar.gz" "$name"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: calligrus-linux-${{ matrix.arch }}
           path: calligrus-linux-${{ matrix.arch }}.tar.gz
@@ -242,7 +263,7 @@ jobs:
 
       - name: Upload the visual report
         if: failure() || steps.visual.outcome == 'failure'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: visual-report-linux-${{ matrix.arch }}
           path: |
@@ -259,9 +280,9 @@ jobs:
       SCCACHE_GHA_ENABLED: "true"
       CALLIGRUS_COMPILER_LAUNCHER: sccache
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -288,7 +309,7 @@ jobs:
       # Restore here, save right after the build (below), as in the other jobs.
       - name: Restore downloaded libraries
         id: deps-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: .deps-cache
           key: deps-android-${{ hashFiles('cmake/deps.cmake') }}
@@ -326,7 +347,7 @@ jobs:
 
       - name: Save downloaded libraries
         if: always() && steps.deps-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: .deps-cache
           key: ${{ steps.deps-cache.outputs.cache-primary-key }}
@@ -353,7 +374,7 @@ jobs:
 
       - name: Upload the signed APK
         if: steps.sign.outputs.signed == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: calligrus-android
           path: dist/calligrus-android-arm64.apk
@@ -362,7 +383,7 @@ jobs:
 
       - name: Upload the unsigned APK
         if: steps.sign.outputs.signed != 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: calligrus-android-unsigned
           path: dist/calligrus-android-arm64-unsigned.apk
@@ -372,3 +393,75 @@ jobs:
       - name: Delete the keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/calligrus-release.jks"
+
+  # The Termux package (aarch64): the desktop app for Termux:X11, built with Termux's official package builder (the
+  # ghcr.io/termux/package-builder image, run by termux-packages' scripts/run-docker.sh) from the recipe in
+  # packaging/termux/build.sh. A cross build with the NDK against Termux's own sysroot. Build only: the result is for a
+  # phone or tablet, so no test runs here (the native Termux build is tried by hand, BUILDING.md).
+  termux:
+    runs-on: ubuntu-latest
+    env:
+      # termux-packages is pinned so that a change there cannot break a build of this repository: bump it on purpose.
+      TERMUX_PACKAGES_REF: 8b37ac883f60b885dc8b91d3de226f013eea706b
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Fetch termux-packages
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/termux/termux-packages.git "$RUNNER_TEMP/termux-packages"
+          git -C "$RUNNER_TEMP/termux-packages" checkout "$TERMUX_PACKAGES_REF"
+
+      # The recipe builds from the checkout (not a download): this repository's tree goes in next to it.
+      - name: Put the recipe and the source in place
+        run: |
+          set -euo pipefail
+          tp="$RUNNER_TEMP/termux-packages"
+          mkdir -p "$tp/packages/calligrus" "$tp/calligrus-src"
+          cp packaging/termux/build.sh "$tp/packages/calligrus/build.sh"
+          tar --exclude=./.git --exclude='./build*' --exclude=./target --exclude=./android/.gradle -cf - . | tar xf - -C "$tp/calligrus-src"
+          mkdir -p "$tp/.deps-cache"
+          chmod -R a+rwX "$tp/.deps-cache"  # (the package builder runs as another user)
+
+      - name: Restore downloaded libraries
+        id: deps-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/termux-packages/.deps-cache
+          key: deps-termux-${{ hashFiles('cmake/deps.cmake') }}
+          restore-keys: deps-termux-
+
+      - name: Build the package (aarch64)
+        working-directory: ${{ runner.temp }}/termux-packages
+        run: |
+          chmod -R a+rwX .deps-cache  # (after the cache restore: the package builder runs as another user)
+          ./scripts/run-docker.sh ./build-package.sh -i -a aarch64 calligrus
+
+      - name: Save downloaded libraries
+        if: always() && steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/termux-packages/.deps-cache
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
+
+      - name: Name the package
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ls -l "$RUNNER_TEMP/termux-packages/output"
+          deb=""
+          for f in "$RUNNER_TEMP"/termux-packages/output/calligrus_*_aarch64.deb; do deb="$f"; break; done
+          [ -f "$deb" ] || { echo "::error::No calligrus_*_aarch64.deb in the builder's output folder."; exit 1; }
+          cp "$deb" dist/calligrus-termux-aarch64.deb
+          dpkg-deb --info dist/calligrus-termux-aarch64.deb
+          # The program must be in it.
+          dpkg-deb --contents dist/calligrus-termux-aarch64.deb | awk '/usr\/bin\/calligrus$/ { found = 1 } END { exit !found }'
+          ls -l dist
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v6
+        with:
+          name: calligrus-termux
+          path: dist/calligrus-termux-aarch64.deb
+          retention-days: 90
+          if-no-files-found: error

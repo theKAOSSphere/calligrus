@@ -77,7 +77,7 @@ if(CALLIGRUS_USE_SYSTEM_LIBS)
         pkg_check_modules(CALLIGRUS_TOML REQUIRED IMPORTED_TARGET tomlplusplus)
         add_library(tomlplusplus::tomlplusplus ALIAS PkgConfig::CALLIGRUS_TOML)
     endif()
-    if(NOT ANDROID)
+    if(NOT CALLIGRUS_ANDROID_APP)
         find_package(glfw3 CONFIG QUIET)
         if(NOT TARGET glfw)
             pkg_check_modules(CALLIGRUS_GLFW REQUIRED IMPORTED_TARGET glfw3)
@@ -108,7 +108,7 @@ else()
     calligrus_declare(stb
         https://github.com/nothings/stb/archive/f75e8d1cad7d90d72ef7a4661f1b994ef78b4e31.tar.gz
         bc6ccf08bec08fea8ef423c7117dca06d2f62d2b27c5485f6865584b533fa7fa)
-    if(NOT ANDROID)
+    if(NOT CALLIGRUS_ANDROID_APP)
         calligrus_declare(glfw
             https://github.com/glfw/glfw/archive/refs/tags/3.5.1.tar.gz
             5234f4f29473e9a06bc7847d8371858dd135d38466eeeaa652fdc9f8f9ff0c20)
@@ -168,7 +168,16 @@ else()
         set(WEBP_BUILD_${opt} OFF CACHE BOOL "" FORCE)
     endforeach()
     set(WEBP_LINK_STATIC ON CACHE BOOL "" FORCE)
+    # libwebp's own `if(ANDROID)` wants the NDK's cpufeatures source ($ANDROID_NDK): Termux's CMake says ANDROID without
+    # an NDK, and libwebp needs nothing there (NEON is part of aarch64), so it is shown a non-Android build.
+    if(CALLIGRUS_TERMUX)
+        set(_calligrus_android ${ANDROID})
+        set(ANDROID OFF)
+    endif()
     FetchContent_MakeAvailable(libwebp)
+    if(CALLIGRUS_TERMUX)
+        set(ANDROID ${_calligrus_android})
+    endif()
     add_library(WebP::webp ALIAS webp)
     # The sources include <webp/decode.h>.
     target_include_directories(webp INTERFACE "$<BUILD_INTERFACE:${libwebp_SOURCE_DIR}/src>")
@@ -182,13 +191,21 @@ else()
     set(Stb_INCLUDE_DIR "${stb_SOURCE_DIR}")
 
     # GLFW (desktop windowing). On Windows it links the C runtime statically like everything else.
-    if(NOT ANDROID)
+    if(NOT CALLIGRUS_ANDROID_APP)
         set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
         set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
         set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
         set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
         set(USE_MSVC_RUNTIME_LIBRARY_DLL OFF CACHE BOOL "" FORCE)
+        if(CALLIGRUS_TERMUX)  # Termux:X11 is an X11 server, and Bionic (API < 30) has no memfd_create for GLFW's Wayland backend
+            set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "" FORCE)
+        endif()
         FetchContent_MakeAvailable(glfw)
+        if(CALLIGRUS_TERMUX)
+            # GLFW adds its Linux joystick code only when CMAKE_SYSTEM_NAME is Linux, but its platform code picks it by
+            # __linux__, which Bionic also defines (Termux reports Android): add the file so those symbols exist.
+            target_sources(glfw PRIVATE ${glfw_SOURCE_DIR}/src/linux_joystick.c)
+        endif()
     endif()
 endif()
 
@@ -203,7 +220,7 @@ set(CALLIGRUS_IMGUI_SOURCES
     ${imgui_SOURCE_DIR}/misc/freetype/imgui_freetype.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
 )
-if(NOT ANDROID)
+if(NOT CALLIGRUS_ANDROID_APP)
     list(APPEND CALLIGRUS_IMGUI_SOURCES ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp)
 endif()
 add_library(imgui STATIC ${CALLIGRUS_IMGUI_SOURCES})
@@ -213,7 +230,12 @@ target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/
 target_compile_definitions(imgui PUBLIC IMGUI_USE_WCHAR32 IMGUI_ENABLE_FREETYPE)
 target_link_libraries(imgui PUBLIC Freetype::Freetype ${CMAKE_DL_LIBS})
 set_target_properties(imgui PROPERTIES POSITION_INDEPENDENT_CODE ON)
-if(ANDROID)
+if(CALLIGRUS_TERMUX)
+    # Termux's compiler defines __ANDROID__ (Bionic), which makes ImGui's GL backend pick OpenGL ES 3 with directly
+    # linked GL calls; Termux is a desktop X11 build, so let the backend use its desktop runtime loader instead.
+    set_source_files_properties(${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp PROPERTIES COMPILE_OPTIONS "-U__ANDROID__")
+endif()
+if(CALLIGRUS_ANDROID_APP)
     # The Android window layer is the app's own (src/android); the renderer is OpenGL ES 3.
     target_compile_definitions(imgui PUBLIC IMGUI_IMPL_OPENGL_ES3)
     target_link_libraries(imgui PUBLIC GLESv3)

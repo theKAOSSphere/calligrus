@@ -432,9 +432,12 @@ std::vector<Tok> fit(std::vector<Tok> toks, float width) {
             out.push_back(std::move(t));
             continue;
         }
+        // (the word's text and cut points are given up first: a piece copies the token, and a word of hundreds of KB
+        // must not be copied once per piece)
+        std::string().swap(t.text);
+        std::vector<float>().swap(t.cuts);
         for (size_t p = 0; p + 1 < bounds.size(); p++) {
             Tok piece = t;  // keeps font, colours, link, metrics
-            piece.text.clear();
             for (size_t j = bounds[p]; j < bounds[p + 1]; j++) append_utf8(piece.text, cps[j]);
             piece.cont = p > 0;
             piece.more = p + 2 < bounds.size();
@@ -552,8 +555,43 @@ std::vector<float> char_xs(ImFont* font, float size, float adv, const std::strin
 }
 
 void paint(ImDrawList* dl, ImVec2 origin, const Layout& lay, const std::vector<Tok>& toks,
-           const Theme& theme, std::vector<LinkHit>& links, Collector* sel, ImU32 highlight) {
+           const Theme& theme, std::vector<LinkHit>& links, Collector* sel, ImU32 highlight, const PaintView* view) {
+    // What a token tells the Collector (before anything is drawn): its box, the x of each character and its text.
+    // Returns the part of it that is selected.
+    auto report = [&](const Tok& t, const Line& line, float left, ImVec2 min, ImVec2 max) {
+        std::vector<float> xs;
+        std::string text;
+        if (t.math) {
+            xs = {left, left + t.w};
+            text = t.text;
+            sel->math(min, max, t.text);
+        } else if (t.kind == Tok::Kind::Space) {
+            xs = {left, left + t.w};
+            text = " ";
+        } else {
+            xs = char_xs(t.font, t.size, t.adv, t.text, left + t.pad);
+            text = t.text;
+        }
+        const ImVec2 box_min(left, origin.y + line.top), box_max(left + t.w, origin.y + line.bottom);
+        sel->next_glued = t.cont;
+        return sel->push(box_min, box_max, std::move(xs), std::move(text), line.hard);
+    };
     for (const Line& line : lay.lines) {
+        // A line outside the view (see PaintView): recorded without being drawn, or only counted.
+        const bool in_view = !view || (view->draw && origin.y + line.bottom >= view->top && origin.y + line.top <= view->bottom);
+        if (!in_view) {
+            if (sel) {
+                sel->new_line();
+                const float off_y = origin.y + line.baseline;
+                for (const auto& [ti, x] : line.items) {
+                    const Tok& t = toks[ti];
+                    if (!view->record) sel->skip();
+                    else if (t.kind != Tok::Kind::Break)
+                        report(t, line, origin.x + x, ImVec2(origin.x + x, off_y - t.asc - t.raise), ImVec2(origin.x + x + t.w, off_y + t.desc));
+                }
+            }
+            continue;
+        }
         float base_y = origin.y + line.baseline;
         if (sel) sel->new_line();
         for (auto [ti, x] : line.items) {
@@ -573,22 +611,8 @@ void paint(ImDrawList* dl, ImVec2 origin, const Layout& lay, const std::vector<T
 
             std::vector<FindHighlight> current;  // find_current fills under this token (its text gets a readable colour)
             if (sel && t.kind != Tok::Kind::Break) {
-                std::vector<float> xs;
-                std::string text;
-                if (t.math) {
-                    xs = {left, left + t.w};
-                    text = t.text;
-                    sel->math(min, max, t.text);
-                } else if (t.kind == Tok::Kind::Space) {
-                    xs = {left, left + t.w};
-                    text = " ";
-                } else {
-                    xs = char_xs(t.font, t.size, t.adv, t.text, left + t.pad);
-                    text = t.text;
-                }
                 ImVec2 box_min(left, origin.y + line.top), box_max(left + t.w, origin.y + line.bottom);
-                sel->next_glued = t.cont;
-                auto hl = sel->push(box_min, box_max, std::move(xs), std::move(text), line.hard);
+                auto hl = report(t, line, left, min, max);
                 draw_find_highlights(dl, *sel, box_min.y, box_max.y, theme);
                 for (const FindHighlight& f : sel->find_highlights())
                     if (f.current) current.push_back(f);

@@ -14,7 +14,7 @@ set(TEXMATH_SOURCES
 )
 target_sources(calligrus PRIVATE ${TEXMATH_SOURCES})
 
-if(NOT ANDROID)  # (the tests are for desktop builds)
+if(NOT CALLIGRUS_ANDROID_APP)  # (the tests are for desktop builds)
 # Corpus, fuzz and abuse checks for the C++ engine.
 # Console only, no window.
 add_executable(calligrus-texmath-test src/texmath/texmath_test.cpp ${TEXMATH_SOURCES})

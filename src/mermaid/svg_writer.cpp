@@ -621,6 +621,10 @@ std::string render_sequence_svg(const Layout& layout, const Theme& theme, const 
             colors.push_back(*e.override_style.stroke);
     std::map<std::string, size_t> color_ids;
     for (size_t i = 0; i < colors.size(); ++i) color_ids[colors[i]] = i;
+    // The open (`-)`) arrowhead marker is only written when a message uses it, so other diagrams keep their output.
+    const bool open_seq_head = std::any_of(layout.edges.begin(), layout.edges.end(), [](const EdgeLayout& e) {
+        return e.arrow_end && e.arrow_end_kind == EdgeArrowhead::OpenTriangle;
+    });
     svg += "<defs>";
     for (size_t idx = 0; idx < colors.size(); ++idx) {
         const std::string& c = colors[idx];
@@ -628,6 +632,7 @@ std::string render_sequence_svg(const Layout& layout, const Theme& theme, const 
         svg += "<marker id=\"arrow-" + id + "\" viewBox=\"0 0 10 10\" refX=\"5\" refY=\"5\" markerUnits=\"userSpaceOnUse\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto\"><path d=\"M 0 0 L 10 5 L 0 10 z\" fill=\"" + c + "\" stroke=\"" + c + "\" stroke-width=\"1\" stroke-dasharray=\"1,0\"/></marker>";
         svg += "<marker id=\"arrow-start-" + id + "\" viewBox=\"0 0 10 10\" refX=\"4.5\" refY=\"5\" markerUnits=\"userSpaceOnUse\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto\"><path d=\"M 0 5 L 10 10 L 10 0 z\" fill=\"" + c + "\" stroke=\"" + c + "\" stroke-width=\"1\" stroke-dasharray=\"1,0\"/></marker>";
         svg += "<marker id=\"arrow-seq-" + id + "\" viewBox=\"-1 0 12 10\" refX=\"7.9\" refY=\"5\" markerUnits=\"userSpaceOnUse\" markerWidth=\"12\" markerHeight=\"12\" orient=\"auto-start-reverse\"><path d=\"M -1 0 L 10 5 L 0 10 z\" fill=\"" + c + "\" stroke=\"" + c + "\" stroke-width=\"1\" stroke-dasharray=\"1,0\"/></marker>";
+        if (open_seq_head) svg += "<marker id=\"arrow-open-seq-" + id + "\" viewBox=\"-1 0 12 10\" refX=\"7.9\" refY=\"5\" markerUnits=\"userSpaceOnUse\" markerWidth=\"12\" markerHeight=\"12\" orient=\"auto-start-reverse\"><path d=\"M 1 0 L 10 5 L 1 10\" fill=\"none\" stroke=\"" + c + "\" stroke-width=\"1.5\" stroke-linejoin=\"miter\"/></marker>";
         svg += "<marker id=\"arrow-start-seq-" + id + "\" viewBox=\"-1 0 12 10\" refX=\"2.1\" refY=\"5\" markerUnits=\"userSpaceOnUse\" markerWidth=\"12\" markerHeight=\"12\" orient=\"auto\"><path d=\"M 11 0 L 0 5 L 11 10 z\" fill=\"" + c + "\" stroke=\"" + c + "\" stroke-width=\"1\" stroke-dasharray=\"1,0\"/></marker>";
     }
     svg += "</defs>";
@@ -692,7 +697,9 @@ std::string render_sequence_svg(const Layout& layout, const Theme& theme, const 
         std::string edge_id = "edge-" + std::to_string(edge_idx);
         if (edge.override_style.stroke) estroke = *edge.override_style.stroke;
         size_t marker_id = color_ids.count(estroke) ? color_ids.at(estroke) : 0;
-        std::string marker_end = edge.arrow_end ? "marker-end=\"url(#arrow-seq-" + std::to_string(marker_id) + ")\"" : "";
+        // `-)` (async) messages carry an open arrowhead (EdgeArrowhead::OpenTriangle); `-x` ones have no marker (an X decoration).
+        const char* seq_marker = edge.arrow_end_kind == EdgeArrowhead::OpenTriangle ? "arrow-open-seq-" : "arrow-seq-";
+        std::string marker_end = edge.arrow_end ? "marker-end=\"url(#" + std::string(seq_marker) + std::to_string(marker_id) + ")\"" : "";
         std::string marker_start = edge.arrow_start ? "marker-start=\"url(#arrow-start-seq-" + std::to_string(marker_id) + ")\"" : "";
         std::string dash;
         if (edge.style == EdgeStyle::Dotted) dash = "stroke-dasharray=\"2,2\"";

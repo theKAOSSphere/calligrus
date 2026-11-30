@@ -1,5 +1,5 @@
 // See gl_funcs.h. Only desktop Linux has anything to define here.
-#if !defined(_WIN32) && !defined(__ANDROID__) && !defined(__APPLE__)
+#if !defined(_WIN32) && !defined(CALLIGRUS_ANDROID_APP) && !defined(__APPLE__)
 
 #define CALLIGRUS_GL_FUNCS_IMPL  // (keeps the header from turning the names below into macros)
 #include "gl_funcs.h"

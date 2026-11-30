@@ -4,7 +4,7 @@
 
 #include <charconv>
 
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
 #include <cctype>
 #include <cerrno>
 #include <cmath>
@@ -15,7 +15,7 @@
 
 namespace compat {
 
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
 template <class T>
 std::from_chars_result from_chars_fp(const char* first, const char* last, T& value) {
     // Like from_chars: no leading space, no '+', and no "0x" prefix (only "0" is read of "0x10").

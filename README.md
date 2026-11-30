@@ -43,8 +43,11 @@ Download the archive for your system from the [Releases](../../releases) page, u
 | Linux, x86-64 (64-bit PC) | `calligrus-<version>-linux-x64.tar.gz` |
 | Linux, ARM64 (Raspberry Pi 3 and newer with a 64-bit system, other ARM boards) | `calligrus-<version>-linux-arm64.tar.gz` |
 | Android (arm64) | `calligrus-<version>-android-arm64.apk` |
+| Termux on Android (arm64, as a desktop app under Termux:X11) | `calligrus-<version>-termux-aarch64.deb` |
 
-The Linux archives are built on Ubuntu 22.04 and need glibc 2.35 or newer (Debian 12, Ubuntu 22.04, and anything newer). They link no C++ runtime or graphics library: the window system and OpenGL are loaded from the system when the program starts, so any machine with a working OpenGL 2.1 (or OpenGL ES 2.0) driver runs them.
+The Linux archives are built in `manylinux_2_28` containers and need glibc 2.28 or newer (Debian 10+, Ubuntu 20.04+, RHEL 8+, and anything newer). They link no C++ runtime or graphics library: the window system and OpenGL are loaded from the system when the program starts, so any machine with a working OpenGL 2.1 (or OpenGL ES 2.0) driver runs them.
+
+Termux: Calligrus also runs inside [Termux](https://termux.dev) as an ordinary X11 desktop app (not the APK: this one has the desktop interface, with the mouse and keyboard, and needs [Termux:X11](https://github.com/termux/termux-x11) to show a window). Install the package with `pkg install ./calligrus-<version>-termux-aarch64.deb`, start the X server (`termux-x11 :1 &`), then `DISPLAY=:1 calligrus file.md`. Rendering is GPU-accelerated through `virglrenderer-android` when it is installed, which the package pulls in by default (the `calligrus` command starts its server for you); without it, or with `CALLIGRUS_SOFTWARE=1`, rendering is Mesa's software OpenGL (llvmpipe).
 
 On Windows, `calligrus --register` adds it to "Open with" for `.md` and `.org` files (per user, no admin), and `calligrus --unregister` removes that again.
 

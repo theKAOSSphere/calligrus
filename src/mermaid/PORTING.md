@@ -67,6 +67,26 @@ rejects but we draw are listed in `kRendersWhereRustRejects`.
   validator takes any line that starts with `<<` for an arrow without a source node and rejects the whole diagram ("unexpected
   token '<<interface>>'"). Mermaid takes it, so `starts_with_arrow` (parser.cpp) lets `<<` followed by a letter through; the class
   parser already handled stereotypes. The result equals the crate's output for `R : <<interface>>`.
+- **Activation shorthand (`->>+`, `-->>-`) with declared participants, and which side `-` deactivates.** The crate's validator splits
+  the arrow and takes `+C` for a participant name, so `participant C` followed by `E->>+C` is rejected ("unknown participant
+  '+C'"). Calligrus strips the marker before checking the name, so the diagram is accepted. The crate also deactivates the
+  receiver of a `-` message (`B-->>-A` closes A, which was never opened); mermaid.js closes the sender (B). Calligrus does what
+  mermaid.js does (`A->>+B` opens B, `B-->>-A` closes B, nested openings stack, an unmatched close is ignored). The s04
+  activation golden is the crate's output, so it is not compared (`kActivationDeviates` in mermaid_test.cpp); `run_deviation_tests()`
+  checks the bars instead. The shorthand also works on the async and cross messages below.
+- **Async (`-)`, `--)`) and cross (`-x`, `--x`) messages.** The crate has no token for them, so they are dropped from the diagram
+  (`E-)C: {"type":"text"}` disappears). Calligrus draws them as mermaid.js does: solid (`-)`, `-x`) or dashed (`--)`, `--x`)
+  line; `)` ends in an open arrowhead (two strokes, unfilled, marker `arrow-open-seq-`), `x` ends in an X at the receiver (the
+  flowchart cross decoration). Labels, autonumber, the `+`/`-` activation shorthand, frames and self-messages work as for `->>`.
+  The X is centred on the lifeline, where the line ends. The goldens
+  that contain these messages (`s08-dotted-wrap`) are not compared (`kAsyncDeviates` in mermaid_test.cpp); `run_deviation_tests()`
+  checks the message count, the arrow kinds, the activations and the positions.
+- **Frame label beside its tag.** The crate places the first section label of a frame (`loop every minute`, `alt ok`) right of
+  the tag box, but clamps it into the frame's width. A frame narrower than the label (a frame over a single self-message, such as
+  `opt cache` with `C->>C: refresh`) therefore draws the label over the `opt` tag. Calligrus widens such a frame to fit the tag,
+  a 0.4 em gap and the label, so the label never reaches back into the tag (sequence.cpp). Frames wide enough for the label are
+  unchanged. The one golden where a frame widens is `s03-frames` (its `opt cache` frame); it is not compared any more
+  (`kFrameLabelDeviates` in mermaid_test.cpp), and `run_deviation_tests()` checks the label position on a loop instead.
 - **Sankey keeps its colours.** The crate folds every picture into a white-ink mask (`ink()`: alpha minus luminance), so a
   sankey's palette fills and gradient flows turn into grey. For the kinds `render_mermaid_svg` reports through `keep_colour`
   (the sankey) `rasterize_svg` draws chromatic paints (any colour that is not a pure grey, and every gradient) into a second,

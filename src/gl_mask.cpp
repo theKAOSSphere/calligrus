@@ -12,7 +12,7 @@
 #define NOMINMAX
 #include <windows.h>
 #endif
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
 #include <GLES3/gl3.h>
 #else
 #include "gl_funcs.h"  // (GL 1.1 calls: opengl32 on Windows, function pointers on Linux)
@@ -72,7 +72,7 @@ struct Format {
 Format format_of(Way w) {
     switch (w) {
         case Way::R8: return {GL_R8, GL_RED};
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
         case Way::LumAlpha: return {GL_LUMINANCE_ALPHA, GL_LUMINANCE_ALPHA};  // (ES: the internal format is the format)
 #else
         case Way::LumAlpha: return {GL_LUMINANCE8_ALPHA8, GL_LUMINANCE_ALPHA};

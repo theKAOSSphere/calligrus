@@ -10,7 +10,7 @@
 #define NOMINMAX
 #include <windows.h>
 #endif
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
 #include <GLES3/gl3.h>
 #else
 #include "gl_funcs.h"  // (GL 1.1 calls: opengl32 on Windows, function pointers on Linux)

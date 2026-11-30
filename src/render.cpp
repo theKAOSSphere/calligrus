@@ -7,6 +7,7 @@
 #include <functional>
 #include <string_view>
 
+#include "datauri.h"
 #include "highlight.h"
 #include "images.h"
 #include "math.h"
@@ -57,6 +58,7 @@ struct Ctx {
     std::vector<SubRect>* sub = nullptr;  // top-level list / quote: records its items' / children's rects here
     size_t items_shown = SIZE_MAX;        // top-level list: draw only this many items (an incremental list)
     HAlign text_align = HAlign::Left;     // the top-level paragraph / heading being drawn (slides `alignment:`)
+    float cull_top = -FLT_MAX, cull_bottom = FLT_MAX;  // screen y range in sight: lines of a huge paragraph outside it are not drawn
 
     // A length in points (the reading layout's units) as whole pixels at the
     // current DPI and zoom. Whole pixels keep textured quads on the pixel grid.
@@ -78,19 +80,66 @@ Layout layout_spans(const Ctx& c, const std::vector<Tok>& toks, const Base& base
     return layout(toks, width, base.size * base.leading, {asc, desc}, align);
 }
 
+// A paragraph with at least this much text (bytes) is a "huge" one: its line breaks are kept between frames and only the
+// lines in view are shaped, drawn and recorded (a saved web page can have a single paragraph of hundreds of KB).
+constexpr size_t kHugeParagraph = 16 * 1024;
+
+size_t mix(size_t h, size_t v) { return h ^ (v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2)); }
+
 // Lay out and paint a run of spans; returns the height used. `selectable` text
 // is a selection group of its own (list numbers aren't selectable).
+// `cache_key` (the owner of `spans`, stable while the document is unchanged; null: none) lets a huge paragraph keep its layout.
 float draw_spans(const Ctx& c, const md::Spans& spans, const Base& base, float x, float y, float width,
-                 HAlign align = HAlign::Left, bool selectable = true, Sep sep = Sep::Para) {
-    auto toks = fit(tokenize(spans, base, c.fonts, c.theme), width);
-    Layout lay = layout_spans(c, toks, base, width, align);
+                 HAlign align = HAlign::Left, bool selectable = true, Sep sep = Sep::Para, const void* cache_key = nullptr) {
+    size_t bytes = 0;
+    for (const md::Span& s : spans) bytes += s.text.size();
+    const bool huge = cache_key && bytes >= kHugeParagraph;
+
+    std::vector<Tok> local_toks;
+    Layout local_lay;
+    const std::vector<Tok>* toks = &local_toks;
+    const Layout* lay = &local_lay;
+    if (huge) {
+        // Everything the tokens and line breaks depend on besides the spans themselves.
+        size_t sig = std::hash<float>{}(width);
+        for (const float f : {base.size, base.leading, c.fonts.scale, c.fonts.body}) sig = mix(sig, std::hash<float>{}(f));
+        for (const size_t v : {size_t(base.bold), size_t(base.italic), size_t(base.color), size_t(base.bold_color), size_t(base.italic_color),
+                               size_t(align), size_t(c.theme.link), size_t(c.theme.code_fg), bytes, spans.size(),
+                               reinterpret_cast<size_t>(c.fonts.regular), reinterpret_cast<size_t>(c.fonts.mono)})
+            sig = mix(sig, v);
+        if (c.cache.para.size() > 64) c.cache.para.clear();  // (a document of that many huge paragraphs: no need to keep them all)
+        RenderCache::ParaLayout& e = c.cache.para[cache_key];
+        if (e.sig != sig || e.toks.empty()) {
+            e.toks = fit(tokenize(spans, base, c.fonts, c.theme), width);
+            e.lay = layout_spans(c, e.toks, base, width, align);
+            e.sig = sig;
+        }
+        toks = &e.toks, lay = &e.lay;
+    } else {
+        local_toks = fit(tokenize(spans, base, c.fonts, c.theme), width);
+        local_lay = layout_spans(c, local_toks, base, width, align);
+    }
+
+    // What is drawn: a huge paragraph in a pass that only measures draws nothing (it records every run, for find and the page
+    // breaker, but makes no vertex for its hundreds of thousands of glyphs); otherwise a huge paragraph draws the lines in view
+    // and records the rest only when its text is wanted (a selection through it). Everything else is painted whole, as ever.
+    PaintView view;
+    const PaintView* vp = nullptr;
+    if (huge && c.opts.measure_only) {
+        view.draw = false, view.record = true;
+        vp = &view;
+    } else if (huge) {
+        view.top = c.cull_top, view.bottom = c.cull_bottom;
+        view.record = c.sel && c.sel->in_selection();
+        vp = &view;
+    }
     if (selectable && c.sel) {
         c.sel->begin_group(sep);
-        paint(c.dl, ImVec2(x, y), lay, toks, c.theme, c.out.links, c.sel, c.hl);
+        paint(c.dl, ImVec2(x, y), *lay, *toks, c.theme, c.out.links, c.sel, c.hl, vp);
     } else {
-        paint(c.dl, ImVec2(x, y), lay, toks, c.theme, c.out.links);
+        paint(c.dl, ImVec2(x, y), *lay, *toks, c.theme, c.out.links, nullptr, 0, vp);
     }
-    return lay.height;
+    return lay->height;
 }
 
 std::string plain_text(const md::Spans& spans) {
@@ -797,20 +846,36 @@ float draw_images(const Ctx& c, const md::Block& b, float x, float y, float widt
     };
 
     for (const md::ImageRef& im : b.images) {
-        const std::string name = im.alt.empty() ? im.src : im.alt;
-        bool remote = im.src.starts_with("http://") || im.src.starts_with("https://") || im.src.starts_with("data:");
+        // A picture inside the text (`data:` URI): it can be megabytes long, so it is never shown, used as a tooltip or copied around
+        // as text; it is known by the short key image_get_data gives it.
+        const bool embedded = datauri::is_data_uri(im.src);
+        const std::string name = !im.alt.empty() ? im.alt : embedded ? "embedded image" : im.src;
+        const bool remote = im.src.starts_with("http://") || im.src.starts_with("https://");
+        fs::path path;
+        std::string zoom_src;
+        const LoadedImage* img = nullptr;
         if (remote) {
-            std::string target = im.link.empty() ? im.src : im.link;
+            const std::string target = im.link.empty() ? im.src : im.link;
             label("\xF0\x9F\x96\xBC " + name, c.theme.link, target, target);  // "🖼 alt"
             continue;
         }
-        fs::path path = resolve(c.base_dir, im.src);
-        const LoadedImage* img = image_get(path);
-        if (!img) {
-            std::u8string u8 = path.u8string();
-            label("\xE2\x9A\xA0 " + name, c.theme.error, "",
-                  "could not load " + std::string(u8.begin(), u8.end()));  // "⚠ alt"
-            continue;
+        if (embedded) {
+            img = image_get_data(im.src, &zoom_src);
+            if (!img) {  // (not decodable: the label, as for any picture that is not drawn)
+                label("\xF0\x9F\x96\xBC " + name, c.theme.link, im.link, "could not decode the embedded picture");
+                continue;
+            }
+        } else {
+            path = resolve(c.base_dir, im.src);
+            img = image_get(path);
+            if (!img) {
+                std::u8string u8 = path.u8string();
+                label("\xE2\x9A\xA0 " + name, c.theme.error, "",
+                      "could not load " + std::string(u8.begin(), u8.end()));  // "⚠ alt"
+                continue;
+            }
+            const std::u8string u8 = path.u8string();
+            zoom_src.assign(u8.begin(), u8.end());
         }
         // 1 image pixel = 1 point, like egui; then shrink to the column.
         // Whole pixels, so the picture's corners land on the pixel grid.
@@ -819,10 +884,9 @@ float draw_images(const Ctx& c, const md::Block& b, float x, float y, float widt
         ImVec2 p = place(w, h);
         ImVec2 q(p.x + w, p.y + h);
         c.dl->AddImage(img->tex, p, q, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE);  // square corners, like the Rust port
-        LinkHit hit{p, q, im.link, im.alt.empty() ? im.src : im.alt};
+        LinkHit hit{p, q, im.link, im.alt.empty() ? (embedded ? std::string("embedded image") : im.src) : im.alt};
         if (im.link.empty()) {  // a click zooms it (spec 27)
-            const std::u8string u8 = path.u8string();
-            hit.zoom = 1, hit.zoom_src.assign(u8.begin(), u8.end()), hit.zoom_alt = im.alt;
+            hit.zoom = 1, hit.zoom_src = std::move(zoom_src), hit.zoom_alt = im.alt;
         }
         c.out.links.push_back(std::move(hit));
     }
@@ -837,7 +901,7 @@ float draw_block(const Ctx& c, const md::Block& b, float x, float y, float width
     switch (b.kind) {
         case K::Heading: return draw_heading(c, b, x, y, width);
         case K::Paragraph:  // tight paragraphs (list items) copy one per line, others with a blank line
-            return y + draw_spans(c, b.spans, body_base(c), x, y, width, c.text_align, true, tight ? Sep::Line : Sep::Para) + gap;
+            return y + draw_spans(c, b.spans, body_base(c), x, y, width, c.text_align, true, tight ? Sep::Line : Sep::Para, &b.spans) + gap;
         case K::Code:
             return (b.lang == "mermaid" ? draw_diagram(c, b, x, y, width) : draw_code(c, b, x, y, width)) + gap;
         case K::Math: return draw_math(c, b, x, y, width) + gap * 0.5f;
@@ -880,12 +944,14 @@ RenderResult render_document(ImDrawList* dl, const md::Document& doc, const Font
         cache.head_dy.assign(doc.size(), 0.0f);
         cache.sub.assign(doc.size(), {});
         cache.rows.assign(doc.size(), {});
+        cache.para.clear();
     }
     cache.top.resize(doc.size());
     cache.space.assign(doc.size(), 0.0f);
     cache.hit_x.assign(doc.size(), {-FLT_MAX, FLT_MAX});
 
     const float margin = opts.margin;  // draw a little beyond the visible area
+    c.cull_top = view_top - std::min(margin, 100.0f), c.cull_bottom = view_bottom + std::min(margin, 100.0f);
     const float gap = c.pt(32);        // between columns
     float y = origin.y;                // top of the next full-width block
     // The column layout (row) being filled: its id, each column's next y, and its bottom so far.
@@ -950,6 +1016,7 @@ RenderResult render_document(ImDrawList* dl, const md::Document& doc, const Font
                 big.body = fonts.body * float(style.font_size);
                 Ctx cb{dl, big, theme, out, origin.y, theme.text, theme.bold, theme.italic, 0, base_dir, &sel, highlight, cache, opts};
                 cb.sub = c.sub, cb.items_shown = c.items_shown, cb.text_align = c.text_align;
+                cb.cull_top = c.cull_top, cb.cull_bottom = c.cull_bottom;
                 end = draw_block(cb, b, bx, by, bw, false);
             } else {
                 end = draw_block(c, b, bx, by, bw, false);

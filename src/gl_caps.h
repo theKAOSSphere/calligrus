@@ -25,7 +25,7 @@ inline void set_max_texture(int n) { max_texture_ref() = std::max(n, 256); }
 
 // A texture upload the driver refused (a size or memory error): always said on stderr (and in the trace), never silent.
 inline void upload_failed(const char* what, unsigned gl_error, int w, int h) {
-#ifndef __ANDROID__
+#ifndef CALLIGRUS_ANDROID_APP
     std::fprintf(stderr, "calligrus: %s: texture upload failed (GL error 0x%x, %dx%d, limit %d)\n", what, gl_error, w, h, max_texture());
 #endif
     trace::log("%s: texture upload failed (GL error 0x%x, %dx%d, limit %d)", what, gl_error, w, h, max_texture());

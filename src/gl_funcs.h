@@ -11,7 +11,7 @@
 // <GLFW/glfw3.h> (which includes <GL/gl.h> itself): a later <GL/gl.h> would declare the macro'd names as functions.
 #pragma once
 
-#ifdef __ANDROID__
+#ifdef CALLIGRUS_ANDROID_APP
 // (the window layer, src/android/window_android.h, includes <GLES3/gl3.h>)
 inline bool gl_funcs_load() { return true; }
 #else

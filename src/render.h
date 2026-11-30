@@ -115,6 +115,16 @@ struct RenderCache {
     std::vector<std::vector<RowBand>> rows;  // top-level code blocks / tables: their lines / rows
     std::vector<RowBand> rows_now;           // the code block / table drawn last (taken by whoever records it)
 
+    // Huge paragraphs (thousands of lines): the tokens and line breaks are kept between frames, so each frame only
+    // lays out nothing and draws / records the lines in view. Keyed by the paragraph's spans (stable while the
+    // document is unchanged); `sig` is everything else the layout depends on (width, text size, colours, fonts).
+    struct ParaLayout {
+        size_t sig = 0;
+        std::vector<Tok> toks;
+        Layout lay;
+    };
+    std::map<const void*, ParaLayout> para;
+
     // Code blocks, keyed by their text (stable while the document is unchanged).
     std::map<const char*, CodeScroll> code;
     const char* dragging = nullptr;  // code block whose scrollbar is being dragged

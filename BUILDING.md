@@ -44,12 +44,27 @@ sudo apt install build-essential cmake ninja-build pkg-config \
 ./build.sh Release --test        # also runs every build/calligrus-*-test
 ```
 
-The release packages (x86-64 and ARM64) are built by CI on Ubuntu 22.04 (glibc 2.35) with GCC 12 so that they run on older distributions such as Debian 12. The executable links the C++ runtime statically (`-static-libstdc++ -static-libgcc`) and does not link OpenGL at all: GLFW opens X11, Wayland and EGL when the window is created, and Calligrus's own GL calls (`src/gl_funcs.h`) are looked up with `glfwGetProcAddress` right after the context is made current. `scripts/check-portable.sh build/calligrus` checks the result (only `libc` and `libm` as needed libraries, no `GLIBC_` symbol above 2.35, no `GLIBCXX_`/`CXXABI_`); CI runs it after each Linux build. On a newer system the check reports the higher glibc version, which is expected: pass the version your machine has as the second argument to see the rest.
+The release packages (x86-64 and ARM64) are built by CI inside `manylinux_2_28` containers (AlmaLinux 8, glibc 2.28, `gcc-toolset-14`) so that they run on older distributions (glibc 2.28 or newer: Debian 10+, Ubuntu 20.04+, RHEL 8+). The executable links the C++ runtime statically (`-static-libstdc++ -static-libgcc`) and does not link OpenGL at all: GLFW opens X11, Wayland and EGL when the window is created, and Calligrus's own GL calls (`src/gl_funcs.h`) are looked up with `glfwGetProcAddress` right after the context is made current. `scripts/check-portable.sh build/calligrus 2.28` checks the result (only `libc` and `libm` as needed libraries, no `GLIBC_` symbol above 2.28, no `GLIBCXX_`/`CXXABI_`); CI runs it after each Linux build. On a newer system the check reports the higher glibc version, which is expected: pass the version your machine has as the second argument to see the rest.
 
 `BUILD_DIR=/some/other/dir ./build.sh` builds outside the source tree; `CALLIGRUS_USE_SYSTEM_LIBS=ON ./build.sh` uses
 the distribution's libraries (experimental: not tested in CI).
 
 Installing (optional): `cmake --install build --component calligrus --prefix /usr/local` (or `sudo cmake --install build --component calligrus` for the default prefix) puts `calligrus` in `bin/`, the desktop entry in `share/applications/` and the icons in `share/icons/hicolor/`, so application launchers list it. Only the program and those three files are installed (the `calligrus` component: the libraries the build fetched have install rules of their own, left out here), not the tests or tools. Without an install, `calligrus --register` adds the same entry for your user (see the README).
+
+## Termux (Android, as a desktop app)
+
+Inside [Termux](https://termux.dev) Calligrus builds and runs like the Linux desktop app (GLFW over X11, `src/platform_linux.cpp`, OpenGL loaded at run time), shown by Termux:X11. This is not the APK: CMake tells them apart. The APK build (Gradle, the NDK toolchain) passes `-DCALLIGRUS_ANDROID_APP=ON` (or has `ANDROID_ABI`), and the C++ sources then see the macro `CALLIGRUS_ANDROID_APP`; the sources never test `__ANDROID__`, because Termux's clang defines that too. A CMake run inside Termux reports `CMAKE_SYSTEM_NAME` Android without an NDK toolchain, which sets `CALLIGRUS_TERMUX`: the desktop build, without the glibc-only flags (`-static-libstdc++`, `scripts/check-portable.sh`).
+
+```sh
+pkg install clang cmake ninja pkg-config git libx11 libxrandr libxinerama libxcursor libxi xorgproto mesa mesa-dev libglvnd-dev termux-x11-nightly virglrenderer-android
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build   # or: bash build.sh
+termux-x11 :1 &                                                          # then, in the X server's session:
+DISPLAY=:1 build/calligrus README.md
+```
+
+In the installed package, `$PREFIX/bin/calligrus` is a launcher script (`packaging/termux/calligrus-wrapper.sh`) and the program is `$PREFIX/libexec/calligrus/calligrus`. The launcher starts `virgl_test_server_android` when `virglrenderer-android` is installed and sets `GALLIUM_DRIVER=virpipe`, so OpenGL goes to the device GPU; `GALLIUM_DRIVER`, `MESA_LOADER_DRIVER_OVERRIDE` or `CALLIGRUS_SOFTWARE=1` set by you are respected, and `CALLIGRUS_SOFTWARE=1` gives software rendering. It also exports `CALLIGRUS_LAUNCHER`, so `calligrus --register` writes the launcher into the menu entry.
+
+The release `.deb` is built by CI (the `termux` job) with Termux's official package builder (`ghcr.io/termux/package-builder`, run through termux-packages' `scripts/run-docker.sh`) from the recipe `packaging/termux/build.sh`: it cross-compiles for aarch64 with the NDK and the Termux sysroot, build only (no tests run there). To build it yourself on an x86-64 Linux machine with Docker: clone termux-packages, copy `packaging/termux/build.sh` to its `packages/calligrus/build.sh` and a copy of this source tree (without `build*` and `.git`) to its `calligrus-src/`, then `./scripts/run-docker.sh ./build-package.sh -a aarch64 calligrus`; the package lands in its `output/`.
 
 ## Android
 
