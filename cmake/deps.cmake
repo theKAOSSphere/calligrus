@@ -201,6 +201,9 @@ else()
             set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "" FORCE)
         endif()
         FetchContent_MakeAvailable(glfw)
+        if(WIN32)  # GLFW's default window class is "GLFW30"; this names the windows' class "Calligrus" (see spec)
+            target_compile_definitions(glfw PRIVATE "_GLFW_WNDCLASSNAME=L\"Calligrus\"")
+        endif()
         if(CALLIGRUS_TERMUX)
             # GLFW adds its Linux joystick code only when CMAKE_SYSTEM_NAME is Linux, but its platform code picks it by
             # __linux__, which Bionic also defines (Termux reports Android): add the file so those symbols exist.

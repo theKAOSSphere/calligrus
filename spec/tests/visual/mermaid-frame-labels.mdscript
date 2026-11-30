@@ -1,0 +1,4 @@
+size 900 1100
+open mermaid-frame-labels.md
+settle
+shot frame-labels.png

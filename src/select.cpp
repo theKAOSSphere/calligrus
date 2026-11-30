@@ -51,6 +51,7 @@ std::optional<TextRange> Selection::range() const {
 void Collector::begin_frame(std::optional<TextRange> range, const std::vector<TextRange>* find, int find_current) {
     runs.clear();
     maths.clear();
+    group_ranges_.assign(1, {});
     range_ = range;
     find_ = find && !find->empty() ? find : nullptr;
     find_current_ = find_current;
@@ -75,6 +76,7 @@ std::optional<std::pair<float, float>> Collector::push(ImVec2 min, ImVec2 max, s
     r.glued = next_glued;
     next_glued = false;
     tok_++;
+    if (group_ < group_ranges_.size()) group_ranges_[group_].second = {block_, tok_, 0};
     std::optional<std::pair<float, float>> hl;
     if (range_) hl = highlight_x(r, *range_);
 
@@ -111,6 +113,14 @@ std::optional<TextRange> word_at(const std::vector<Run>& runs, TextPos p) {
     const Run* r = run_at(runs, p);
     if (!r) return std::nullopt;
     return TextRange{r->pos, {r->pos.block, r->pos.tok, r->len()}};
+}
+
+std::optional<TextRange> Collector::group_at(TextPos p) const {
+    const Run* r = run_at(runs, p);
+    if (!r) return std::nullopt;
+    if (r->group < group_ranges_.size() && group_ranges_[r->group].first < group_ranges_[r->group].second)
+        return group_ranges_[r->group];
+    return ::group_at(runs, p);
 }
 
 std::optional<TextRange> group_at(const std::vector<Run>& runs, TextPos p) {

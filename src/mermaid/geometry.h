@@ -21,6 +21,14 @@ inline size_t f2usize(float v) { return v <= 0.0f || v != v ? 0 : static_cast<si
 // f32::signum (1.0 for +0.0, -1.0 for -0.0).
 inline float signum(float v) { return std::signbit(v) ? -1.0f : 1.0f; }
 
+// f32::hypot as the reference platforms compute it: glibc and the MSVC runtime work in double and round once, which is
+// what the goldens hold. Bionic (Android, Termux) has a float-only hypotf that can be one unit off in the last place, which
+// moved a label anchor in one golden; doing the double sum here gives every platform the same float.
+inline float hypot_f(float a, float b) {
+    const double x = a, y = b;
+    return static_cast<float>(std::sqrt(x * x + y * y));
+}
+
 Point node_center(const NodeLayout& node);
 
 EdgeSide endpoint_side_for_point(const NodeLayout& node, Point point);

@@ -87,6 +87,14 @@ rejects but we draw are listed in `kRendersWhereRustRejects`.
   a 0.4 em gap and the label, so the label never reaches back into the tag (sequence.cpp). Frames wide enough for the label are
   unchanged. The one golden where a frame widens is `s03-frames` (its `opt cache` frame); it is not compared any more
   (`kFrameLabelDeviates` in mermaid_test.cpp), and `run_deviation_tests()` checks the label position on a loop instead.
+- **Tall (wrapped) frame section labels reserve vertical space.** The crate places a frame's first-section label at a fixed
+  y inside the top of the frame and gives the frame a fixed top offset, so a long wrapped condition (`alt`, `loop`, `opt`,
+  `par`, `critical`, `break`, `rect`) pokes above the frame's top edge and overlaps the message above; wrapped `else` /
+  `and` / `option` labels likewise overlap their divider. Calligrus measures the wrapped section label height and adds the
+  height of every line after the first (`label_h - label_h / lines`) to the row spacing before the section and the frame's
+  top offset, pushing the label's centre down so its top stays inside the frame (or below the divider). Single-line labels
+  that already fit are unchanged (sequence.cpp). `run_deviation_tests()` checks that a long wrapped `alt` / nested `loop`
+  frame label stays inside its frame and below the preceding message.
 - **Sankey keeps its colours.** The crate folds every picture into a white-ink mask (`ink()`: alpha minus luminance), so a
   sankey's palette fills and gradient flows turn into grey. For the kinds `render_mermaid_svg` reports through `keep_colour`
   (the sankey) `rasterize_svg` draws chromatic paints (any colour that is not a pure grey, and every gradient) into a second,

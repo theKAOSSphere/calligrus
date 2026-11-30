@@ -2408,7 +2408,7 @@ static void handle_doc_input(DocState& st, const RenderResult& r, float view_top
         } else if (p && clicks == 2) {
             if (auto w = word_at(runs, *p)) st.sel.set(w->first, w->second);
         } else if (p && clicks >= 3) {
-            if (auto g = group_at(runs, *p)) st.sel.set(g->first, g->second);
+            if (auto g = st.runs.group_at(*p)) st.sel.set(g->first, g->second);
         } else if (p) {
             if (!(io.KeyShift && st.sel.anchor)) st.sel.anchor = p;
             st.sel.focus = p;

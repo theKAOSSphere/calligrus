@@ -1,0 +1,16 @@
+# A table whose middle cell holds a text of 120 KB (one paragraph): only the lines of the cell in view are laid out, drawn and
+# recorded, as for a huge paragraph. The view is scrolled into the middle of the cell: the painted runs stay about 1600 a frame
+# (the storage's room; the first frame after `open` leaves about 1100), where the whole cell would take about 61000 runs.
+size 900 600
+open bigcell.md
+settle
+keys pagedown pagedown pagedown pagedown pagedown pagedown pagedown pagedown pagedown pagedown
+keys pagedown pagedown pagedown pagedown pagedown pagedown pagedown pagedown pagedown pagedown
+settle
+shot middle.png
+expect-runs 2500
+click 200 200
+click 200 200
+click 200 200
+settle
+shot selected.png

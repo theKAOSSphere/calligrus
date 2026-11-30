@@ -73,7 +73,11 @@ public:
     // `find` = all find matches (sorted, may be null), `find_current` = index of the current one.
     void begin_frame(std::optional<TextRange> range, const std::vector<TextRange>* find = nullptr, int find_current = -1);
     void begin_block(size_t block) { block_ = uint32_t(block), tok_ = 0; }
-    void begin_group(Sep sep) { group_++, sep_ = sep; }
+    void begin_group(Sep sep) {
+        group_++, sep_ = sep;
+        if (group_ >= group_ranges_.size()) group_ranges_.resize(group_ + 1);
+        group_ranges_[group_] = {{block_, tok_, 0}, {block_, tok_, 0}};
+    }
     void new_line() { line_++; }
     // The formulas painted this frame (box and TeX source with its `$` / `$$`): the right-click menu
     // offers "Copy LaTeX" on one (spec 27).
@@ -88,7 +92,12 @@ public:
     bool in_selection() const { return range_ && block_ >= range_->first.block && block_ <= range_->second.block; }
     // A run that is not recorded (a code line far off screen): its token number is used up all the same, so the
     // positions of the runs after it stay what a full layout gives them.
-    void skip() { tok_++, next_glued = false; }
+    void skip() {
+        tok_++, next_glued = false;
+        if (group_ < group_ranges_.size()) group_ranges_[group_].second = {block_, tok_, 0};
+    }
+    // Full [start, end) range of the group containing `p`, including culled tokens that were skipped.
+    std::optional<TextRange> group_at(TextPos p) const;
     // Record a painted run; returns the x-range to highlight if (part of) it is selected.
     std::optional<std::pair<float, float>> push(ImVec2 min, ImVec2 max, std::vector<float> xs, std::string text, bool hard);
     // Find matches on the run pushed last (drawn behind the selection highlight).
@@ -101,6 +110,7 @@ private:
     std::vector<FindHighlight> find_hl_;
     uint32_t block_ = 0, tok_ = 0, group_ = 0, line_ = 0;
     Sep sep_ = Sep::Para;
+    std::vector<TextRange> group_ranges_;
 };
 
 // Nearest position to `p`: closest line first, then closest character boundary.

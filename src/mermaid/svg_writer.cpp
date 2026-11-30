@@ -101,8 +101,8 @@ std::string rounded_polyline_path(const std::vector<Point>& points, float radius
         Point prev = pts[idx - 1], cur = pts[idx], next = pts[idx + 1];
         Point in_vec{cur.first - prev.first, cur.second - prev.second};
         Point out_vec{next.first - cur.first, next.second - cur.second};
-        float in_len = std::hypot(in_vec.first, in_vec.second);
-        float out_len = std::hypot(out_vec.first, out_vec.second);
+        float in_len = hypot_f(in_vec.first, in_vec.second);
+        float out_len = hypot_f(out_vec.first, out_vec.second);
         if (in_len <= 1e-3f || out_len <= 1e-3f) continue;
         Point in_unit{in_vec.first / in_len, in_vec.second / in_len};
         Point out_unit{out_vec.first / out_len, out_vec.second / out_len};

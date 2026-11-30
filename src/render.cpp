@@ -86,6 +86,26 @@ constexpr size_t kHugeParagraph = 16 * 1024;
 
 size_t mix(size_t h, size_t v) { return h ^ (v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2)); }
 
+// Table cells of at least kHugeParagraph bytes take the huge path too (see draw_table).
+bool huge_cell(const md::Spans& spans) {
+    size_t bytes = 0;
+    for (const md::Span& s : spans) bytes += s.text.size();
+    return bytes >= kHugeParagraph;
+}
+
+// Everything the tokens of `spans` (and their line breaks) depend on besides the width and alignment.
+size_t spans_sig(const Ctx& c, const md::Spans& spans, const Base& base) {
+    size_t bytes = 0;
+    for (const md::Span& s : spans) bytes += s.text.size();
+    size_t sig = 0;
+    for (const float f : {base.size, base.leading, c.fonts.scale, c.fonts.body}) sig = mix(sig, std::hash<float>{}(f));
+    for (const size_t v : {size_t(base.bold), size_t(base.italic), size_t(base.color), size_t(base.bold_color), size_t(base.italic_color),
+                           size_t(c.theme.link), size_t(c.theme.code_fg), bytes, spans.size(),
+                           reinterpret_cast<size_t>(c.fonts.regular), reinterpret_cast<size_t>(c.fonts.mono)})
+        sig = mix(sig, v);
+    return sig;
+}
+
 // Lay out and paint a run of spans; returns the height used. `selectable` text
 // is a selection group of its own (list numbers aren't selectable).
 // `cache_key` (the owner of `spans`, stable while the document is unchanged; null: none) lets a huge paragraph keep its layout.
@@ -101,12 +121,8 @@ float draw_spans(const Ctx& c, const md::Spans& spans, const Base& base, float x
     const Layout* lay = &local_lay;
     if (huge) {
         // Everything the tokens and line breaks depend on besides the spans themselves.
-        size_t sig = std::hash<float>{}(width);
-        for (const float f : {base.size, base.leading, c.fonts.scale, c.fonts.body}) sig = mix(sig, std::hash<float>{}(f));
-        for (const size_t v : {size_t(base.bold), size_t(base.italic), size_t(base.color), size_t(base.bold_color), size_t(base.italic_color),
-                               size_t(align), size_t(c.theme.link), size_t(c.theme.code_fg), bytes, spans.size(),
-                               reinterpret_cast<size_t>(c.fonts.regular), reinterpret_cast<size_t>(c.fonts.mono)})
-            sig = mix(sig, v);
+        size_t sig = mix(spans_sig(c, spans, base), std::hash<float>{}(width));
+        sig = mix(sig, size_t(align));
         if (c.cache.para.size() > 64) c.cache.para.clear();  // (a document of that many huge paragraphs: no need to keep them all)
         RenderCache::ParaLayout& e = c.cache.para[cache_key];
         if (e.sig != sig || e.toks.empty()) {
@@ -140,6 +156,32 @@ float draw_spans(const Ctx& c, const md::Spans& spans, const Base& base, float x
         paint(c.dl, ImVec2(x, y), *lay, *toks, c.theme, c.out.links, nullptr, 0, vp);
     }
     return lay->height;
+}
+
+// A huge table cell's natural and minimum width (what the column widths need), measured once and kept between frames.
+std::pair<float, float> measure_cell(const Ctx& c, const md::Spans& spans, const Base& base) {
+    const size_t sig = spans_sig(c, spans, base);
+    RenderCache::CellWidths& e = c.cache.cell_widths[&spans];
+    if (e.sig != sig) {
+        const auto [natural, minimum] = measure(tokenize(spans, base, c.fonts, c.theme));
+        e = {sig, natural, minimum};
+    }
+    return {e.natural, e.minimum};
+}
+
+// A huge table cell's tokens and lines at `width` (kept between frames, like a huge paragraph's). The reference stays
+// valid for the rest of the frame: nothing is erased from cell_para while a table is drawn (see draw_table).
+const RenderCache::ParaLayout& cell_layout(const Ctx& c, const md::Spans& spans, const Base& tok_base, const Base& lay_base,
+                                           float width, HAlign align) {
+    size_t sig = mix(spans_sig(c, spans, tok_base), std::hash<float>{}(width));
+    sig = mix(sig, mix(size_t(align), std::hash<float>{}(lay_base.leading)));
+    RenderCache::ParaLayout& e = c.cache.cell_para[&spans];
+    if (e.sig != sig || e.toks.empty()) {
+        e.toks = fit(tokenize(spans, tok_base, c.fonts, c.theme), width);
+        e.lay = layout_spans(c, e.toks, lay_base, width, align);
+        e.sig = sig;
+    }
+    return e;
 }
 
 std::string plain_text(const md::Spans& spans) {
@@ -583,22 +625,34 @@ float draw_table(const Ctx& c, const md::Block& b, float x, float y, float width
     Base bold = regular;
     bold.bold = true;
 
-    // Tokenise every cell once (header first).
+    // Tokenise every cell once (header first). A huge cell is not tokenised here: its measure and lines come from the
+    // caches (measure_cell, cell_layout), and only the lines in view are drawn each frame.
+    if (c.cache.cell_para.size() > 256) c.cache.cell_para.clear();  // (between tables only: references below stay valid)
+    const md::Spans no_text;
     std::vector<std::vector<std::vector<Tok>>> cells;
+    std::vector<std::vector<const md::Spans*>> texts;  // each cell's text
+    std::vector<const Base*> row_base;                 // each row's base (bold for the header)
     auto add_row = [&](const std::vector<md::Spans>& row, const Base& base) {
         std::vector<std::vector<Tok>> r(ncols);
-        for (size_t i = 0; i < ncols; i++) r[i] = tokenize(i < row.size() ? row[i] : md::Spans{}, base, c.fonts, c.theme);
+        std::vector<const md::Spans*> t(ncols);
+        for (size_t i = 0; i < ncols; i++) {
+            t[i] = i < row.size() ? &row[i] : &no_text;
+            if (!huge_cell(*t[i])) r[i] = tokenize(*t[i], base, c.fonts, c.theme);
+        }
         cells.push_back(std::move(r));
+        texts.push_back(std::move(t));
+        row_base.push_back(&base);
     };
     const bool has_head = !b.header.empty();  // (Org tables may have none: no band, no bold row)
     if (has_head) add_row(b.header, bold);
     for (const auto& r : b.rows) add_row(r, regular);
+    auto is_huge = [&](size_t r, size_t i) { return huge_cell(*texts[r][i]); };
 
     // Column widths: natural if they fit, otherwise share the squeeze by flexibility.
     std::vector<float> nat(ncols, 0), minw(ncols, 0), w(ncols);
-    for (const auto& row : cells)
+    for (size_t r = 0; r < cells.size(); r++)
         for (size_t i = 0; i < ncols; i++) {
-            auto [n, m] = measure(row[i]);
+            const auto [n, m] = is_huge(r, i) ? measure_cell(c, *texts[r][i], *row_base[r]) : measure(cells[r][i]);
             nat[i] = std::max(nat[i], n + 2 * hpad);
             minw[i] = std::max(minw[i], m + 2 * hpad);
         }
@@ -639,16 +693,20 @@ float draw_table(const Ctx& c, const md::Block& b, float x, float y, float width
     // Lay out each cell at its column width; rows are as tall as their tallest cell.
     Base cell_base = regular;
     cell_base.leading = 1.45f;
-    std::vector<std::vector<Layout>> lays;
+    std::vector<std::vector<Layout>> lays;  // (a huge cell's lines are in cell_para instead)
     std::vector<float> row_h;
     float table_h = 0;
-    for (auto& row : cells) {
-        std::vector<Layout> lr;
+    for (size_t r = 0; r < cells.size(); r++) {
+        std::vector<Layout> lr(ncols);
         float h = 0;
         for (size_t i = 0; i < ncols; i++) {
-            row[i] = fit(std::move(row[i]), w[i] - 2 * hpad);
-            lr.push_back(layout_spans(c, row[i], cell_base, w[i] - 2 * hpad, align_of(i)));
-            h = std::max(h, lr.back().height);
+            if (is_huge(r, i)) {
+                h = std::max(h, cell_layout(c, *texts[r][i], *row_base[r], cell_base, w[i] - 2 * hpad, align_of(i)).lay.height);
+            } else {
+                cells[r][i] = fit(std::move(cells[r][i]), w[i] - 2 * hpad);
+                lr[i] = layout_spans(c, cells[r][i], cell_base, w[i] - 2 * hpad, align_of(i));
+                h = std::max(h, lr[i].height);
+            }
         }
         lays.push_back(std::move(lr));
         const float rh = h + 2 * vpad;
@@ -699,7 +757,16 @@ float draw_table(const Ctx& c, const md::Block& b, float x, float y, float width
         for (size_t i = 0; i < ncols; i++) {
             // Cells copy as tab-separated values, rows as lines.
             if (c.sel) c.sel->begin_group(r == 0 && i == 0 ? Sep::Para : i == 0 ? Sep::Row : Sep::Cell);
-            paint(c.dl, ImVec2(cx + hpad, ry + vpad), lays[r][i], cells[r][i], c.theme, c.out.links, c.sel, c.hl);
+            const ImVec2 pos(cx + hpad, ry + vpad);
+            if (is_huge(r, i)) {  // as draw_spans does for a huge paragraph: only the lines in view are drawn (and recorded)
+                const RenderCache::ParaLayout& e = cell_layout(c, *texts[r][i], *row_base[r], cell_base, w[i] - 2 * hpad, align_of(i));
+                PaintView view;
+                if (c.opts.measure_only) view.draw = false, view.record = true;
+                else view.top = c.cull_top, view.bottom = c.cull_bottom, view.record = c.sel && c.sel->in_selection();
+                paint(c.dl, pos, e.lay, e.toks, c.theme, c.out.links, c.sel, c.hl, &view);
+            } else {
+                paint(c.dl, pos, lays[r][i], cells[r][i], c.theme, c.out.links, c.sel, c.hl);
+            }
             cx += w[i];
         }
         ry += row_h[r];
@@ -945,6 +1012,8 @@ RenderResult render_document(ImDrawList* dl, const md::Document& doc, const Font
         cache.sub.assign(doc.size(), {});
         cache.rows.assign(doc.size(), {});
         cache.para.clear();
+        cache.cell_para.clear();
+        cache.cell_widths.clear();
     }
     cache.top.resize(doc.size());
     cache.space.assign(doc.size(), 0.0f);

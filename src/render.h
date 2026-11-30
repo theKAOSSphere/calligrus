@@ -125,6 +125,15 @@ struct RenderCache {
     };
     std::map<const void*, ParaLayout> para;
 
+    // Huge table cells (the same idea, keyed by the cell's spans): their tokens and lines at the column width, and
+    // their natural / minimum widths (measured once, for the column widths).
+    std::map<const void*, ParaLayout> cell_para;
+    struct CellWidths {
+        size_t sig = 0;
+        float natural = 0, minimum = 0;
+    };
+    std::map<const void*, CellWidths> cell_widths;
+
     // Code blocks, keyed by their text (stable while the document is unchanged).
     std::map<const char*, CodeScroll> code;
     const char* dragging = nullptr;  // code block whose scrollbar is being dragged

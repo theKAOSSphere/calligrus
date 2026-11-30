@@ -41,7 +41,7 @@ bool point_near_segment(Point point, Point a, Point b, float eps) {
     if (!(t >= -GEOM_EPS && t <= 1.0f + GEOM_EPS)) return false;
     float clamped_t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
     Point proj{a.first + dx * clamped_t, a.second + dy * clamped_t};
-    return std::hypot(point.first - proj.first, point.second - proj.second) <= eps;
+    return hypot_f(point.first - proj.first, point.second - proj.second) <= eps;
 }
 
 bool point_in_polygon_strict(Point point, const std::vector<Point>& polygon) {
@@ -228,7 +228,7 @@ std::optional<Point> ray_ellipse_intersection(Point origin, Point dir, Point cen
 }
 
 bool segment_hits_node_shape_interior(Point a, Point b, const NodeLayout& node) {
-    float len = std::hypot(b.first - a.first, b.second - a.second);
+    float len = hypot_f(b.first - a.first, b.second - a.second);
     size_t steps = std::max<size_t>(f2usize(std::ceil(len / 4.0f)), 2);
     for (size_t i = 1; i < steps; ++i) {
         float t = static_cast<float>(i) / static_cast<float>(steps);
@@ -241,7 +241,7 @@ bool segment_hits_node_shape_interior(Point a, Point b, const NodeLayout& node) 
 float path_length(const std::vector<Point>& points) {
     float sum = 0.0f;
     for (size_t i = 0; i + 1 < points.size(); ++i)
-        sum += std::hypot(points[i + 1].first - points[i].first, points[i + 1].second - points[i].second);
+        sum += hypot_f(points[i + 1].first - points[i].first, points[i + 1].second - points[i].second);
     return sum;
 }
 

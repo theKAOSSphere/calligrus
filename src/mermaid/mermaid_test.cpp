@@ -409,6 +409,43 @@ void run_deviation_tests() {
         check(ok, "loop: the long section label starts after the `loop` tag and stays inside the frame");
     }
 
+    // 2d. long wrapped first-section and else labels reserve vertical space and stay inside their frame without overlapping the message above.
+    {
+        const std::string src = "sequenceDiagram\n"
+                                "    participant A\n"
+                                "    participant B\n"
+                                "    A->>B: before the frame\n"
+                                "    alt some very long first section condition text that wraps across multiple lines\n"
+                                "    A->>B: inside alt before loop\n"
+                                "    loop another long nested loop condition that also wraps\n"
+                                "    B->>A: inside nested loop\n"
+                                "    end\n"
+                                "    else another very long else condition text that wraps too\n"
+                                "    A-->>B: fallback\n"
+                                "    end\n";
+        Layout l = compute_layout(parse_mermaid(src), Theme{}, LayoutConfig{});
+        bool ok = l.sequence && l.sequence->frames.size() == 2 && l.edges.size() == 4;
+        if (ok) {
+            const float prev_msg_y = l.edges[0].points.front().second;
+            const SequenceFrameLayout& outer = l.sequence->frames[0];
+            const SequenceFrameLayout& inner = l.sequence->frames[1];
+            ok = outer.section_labels.size() == 2 && inner.section_labels.size() == 1;
+            if (ok) {
+                const SequenceLabel& s0 = outer.section_labels[0];
+                const SequenceLabel& s1 = outer.section_labels[1];
+                const SequenceLabel& in0 = inner.section_labels[0];
+                const float s0_top = s0.y - s0.text.height / 2.0f;
+                const float s0_bot = s0.y + s0.text.height / 2.0f;
+                const float in0_top = in0.y - in0.text.height / 2.0f;
+                const float s1_top = s1.y - s1.text.height / 2.0f;
+                ok = outer.y > prev_msg_y && s0_top >= outer.y && s0_bot < l.edges[1].points.front().second &&
+                     inner.y > l.edges[1].points.front().second && in0_top >= inner.y &&
+                     outer.dividers.size() == 1 && s1_top >= outer.dividers[0];
+            }
+        }
+        check(ok, "frames: long wrapped first-section and else labels stay inside their frames below the prior message");
+    }
+
     // 2. sankey keeps its colours: a colour layer next to the ink mask; other kinds do not.
     {
         const std::string sankey = read_file(fs::path(CALLIGRUS_MERMAID_CORPUS) / "sankey-torture.mmd");

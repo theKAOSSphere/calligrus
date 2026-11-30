@@ -742,7 +742,7 @@ Calligrus window per editor session shows whichever previewed buffer is current.
   and headless `--script` mode as on Windows.
 - Windows-only features compile out cleanly on Linux with a clear message: dark title bar, console attach.
   `--register`/`--unregister` exist on both: "Open with" on Windows, the application menu entry and icons on Linux (§13).
-  The windows carry the class `calligrus` (X11 `WM_CLASS`, Wayland app id) that the entry's `StartupWMClass` names. `cmake --install build --component calligrus`
+  The windows carry the class `calligrus` (X11 `WM_CLASS`, Wayland app id) that the entry's `StartupWMClass` names; on Windows the window class is `Calligrus` (GLFW's own `GLFW30` is replaced at build time, `cmake/deps.cmake`). `cmake --install build --component calligrus`
   installs the program, the entry and the icons (Linux only); the release archives hold them under `share/`.
 - Platform pieces with Linux versions (`src/platform_linux.cpp`): monitor work areas (window
   restore check), the Open dialog (`zenity` or `kdialog`, falling back to Calligrus's built-in ImGui file picker in `src/file_picker.cpp` when neither is installed), the system

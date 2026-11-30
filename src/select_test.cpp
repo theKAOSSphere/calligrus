@@ -106,6 +106,25 @@ int main() {
     s.set(pos(0, 1, 1), pos(0, 1, 1));
     check(!s.range(), "collapsed selection is empty");
 
+    // Culled huge paragraph: tokens skipped before/after the visible window must still be part of group_at.
+    {
+        Collector culled;
+        culled.begin_frame(std::nullopt);
+        culled.begin_block(0);
+        culled.begin_group(Sep::Para);
+        culled.new_line();
+        culled.skip();  // tok 0 (above view)
+        culled.skip();  // tok 1 (above view)
+        culled.new_line();
+        culled.push(v(0, 100), v(40, 120), {0, 10, 20, 30, 40}, "mid", false);  // tok 2 (visible)
+        culled.new_line();
+        culled.skip();  // tok 3 (below view)
+        culled.skip();  // tok 4 (below view)
+        auto cg = culled.group_at(pos(0, 2, 1));
+        check(cg && cg->first == pos(0, 0, 0) && cg->second == pos(0, 5, 0),
+              "triple-click on culled paragraph selects full group including skipped tokens");
+    }
+
     std::printf("%s\n", failures ? "SOME CHECKS FAILED" : "all checks passed");
     return failures ? 1 : 0;
 }

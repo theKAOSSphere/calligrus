@@ -8,3 +8,8 @@ keys pagedown pagedown pagedown pagedown pagedown pagedown pagedown pagedown pag
 settle
 shot middle.png
 expect-runs 1500
+click 200 200
+click 200 200
+click 200 200
+settle
+shot selected.png

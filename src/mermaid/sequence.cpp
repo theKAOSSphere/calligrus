@@ -609,12 +609,28 @@ Layout compute_sequence_layout(const Graph& graph, const Theme& theme, const Lay
         message_row_spacing.push_back(fmax_(base_spacing, row_h + theme.font_size * 1.25f));
     }
 
+    auto extra_label_height = [&](const std::string& raw) {
+        TextBlock tb = measure_sequence_text("[" + raw + "]", theme, config);
+        if (tb.lines.size() <= 1) return 0.0f;
+        const float one_line = tb.height / float(tb.lines.size());
+        return fmax_(0.0f, tb.height - one_line);
+    };
     std::vector<float> extra_before(graph.edges.size(), 0.0f);
+    std::vector<float> max_start_extra(graph.edges.size(), 0.0f);
     float frame_end_pad = base_spacing * 0.25f;
     for (const SequenceFrame& frame : graph.sequence_frames) {
-        if (frame.start_idx < extra_before.size()) extra_before[frame.start_idx] += base_spacing;
-        for (size_t s = 1; s < frame.sections.size(); ++s)
-            if (frame.sections[s].start_idx < extra_before.size()) extra_before[frame.sections[s].start_idx] += base_spacing;
+        float first_extra = (!frame.sections.empty() && frame.sections.front().label)
+                                ? extra_label_height(*frame.sections.front().label)
+                                : 0.0f;
+        if (frame.start_idx < extra_before.size()) {
+            extra_before[frame.start_idx] += base_spacing + first_extra;
+            max_start_extra[frame.start_idx] = fmax_(max_start_extra[frame.start_idx], first_extra);
+        }
+        for (size_t s = 1; s < frame.sections.size(); ++s) {
+            float sec_extra = frame.sections[s].label ? extra_label_height(*frame.sections[s].label) : 0.0f;
+            if (frame.sections[s].start_idx < extra_before.size())
+                extra_before[frame.sections[s].start_idx] += base_spacing + sec_extra;
+        }
         if (frame.end_idx < extra_before.size()) extra_before[frame.end_idx] += frame_end_pad;
     }
 
@@ -747,10 +763,14 @@ Layout compute_sequence_layout(const Graph& graph, const Theme& theme, const Lay
             float label_box_h = fmax_(theme.font_size * 1.25f, 20.0f);
             // The first section label starts right of the tag box (0.4 em gap) and is clamped inside the frame's right edge
             // (0.4 em margin). Widen the frame when the label would not fit between the two, so it never reaches back into the tag.
+            float first_extra = 0.0f;
             if (!frame.sections.empty() && frame.sections.front().label) {
-                float first_w = measure_sequence_text("[" + *frame.sections.front().label + "]", theme, config).width;
-                frame_width = fmax_(frame_width, label_box_w + first_w + theme.font_size * 0.8f);
+                TextBlock first_block = measure_sequence_text("[" + *frame.sections.front().label + "]", theme, config);
+                frame_width = fmax_(frame_width, label_box_w + first_block.width + theme.font_size * 0.8f);
+                if (first_block.lines.size() > 1)
+                    first_extra = fmax_(0.0f, first_block.height - first_block.height / float(first_block.lines.size()));
             }
+            if (frame.start_idx < max_start_extra.size()) first_extra = fmax_(first_extra, max_start_extra[frame.start_idx]);
 
             float first_y = frame.start_idx < message_ys.size() ? message_ys[frame.start_idx] : message_cursor;
             size_t last_i = frame.end_idx > 0 ? frame.end_idx - 1 : 0;
@@ -761,7 +781,7 @@ Layout compute_sequence_layout(const Graph& graph, const Theme& theme, const Lay
                     min_y = fmin_(min_y, note.y);
                     max_y = fmax_(max_y, note.y + note.height);
                 }
-            float top_offset = fmax_(base_spacing * 1.8f, theme.font_size * 3.9f);
+            float top_offset = fmax_(base_spacing * 1.8f, theme.font_size * 3.9f) + first_extra;
             float bottom_offset = fmax_(theme.font_size * 0.85f, 12.0f);
             float frame_y = min_y - top_offset;
             float frame_height = fmax_(max_y - min_y, 0.0f) + top_offset + bottom_offset;
@@ -793,9 +813,13 @@ Layout compute_sequence_layout(const Graph& graph, const Theme& theme, const Lay
                 float label_y;
                 if (section_idx == 0) {
                     label_y = frame_y + label_box_h - theme.font_size * 0.15f;
+                    if (block.lines.size() > 1)
+                        label_y = fmax_(label_y, frame_y + block.height / 2.0f + theme.font_size * 0.3f);
                 } else {
                     float d = section_idx - 1 < fl.dividers.size() ? fl.dividers[section_idx - 1] : frame_y + label_offset;
                     label_y = d + theme.font_size * 0.9f;
+                    if (block.lines.size() > 1)
+                        label_y = fmax_(label_y, d + block.height / 2.0f + theme.font_size * 0.3f);
                 }
                 float side_pad = theme.font_size * 0.45f;
                 float frame_center_x = frame_x + frame_width / 2.0f;
