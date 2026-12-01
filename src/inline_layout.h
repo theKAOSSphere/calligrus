@@ -11,6 +11,7 @@
 // All sizes here are in em-pixels, matching the Rust version.
 #pragma once
 
+#include <map>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -87,7 +88,9 @@ struct LinkHit {
 // Ascent/descent (pixels) of a Plex face at `em` pixels per em.
 void font_metrics(const Fonts& fonts, ImFont* font, float em, float& asc, float& desc);
 
-std::vector<Tok> tokenize(const md::Spans& spans, const Base& base, const Fonts& fonts, const Theme& theme);
+using MathExpansions = std::map<const std::string*, std::string>;
+std::vector<Tok> tokenize(const md::Spans& spans, const Base& base, const Fonts& fonts, const Theme& theme,
+                          const MathExpansions* math_expansions = nullptr);
 
 // Width if nothing wrapped, and width of the widest unbreakable chunk.
 std::pair<float, float> measure(const std::vector<Tok>& toks);

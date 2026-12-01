@@ -22,6 +22,7 @@
 #endif
 
 #include "texmath.h"
+#include "parse.h"
 
 namespace fs = std::filesystem;
 
@@ -303,6 +304,58 @@ int main(int argc, char** argv) {
     if (!texmath::init_font(font, &err)) {
         std::printf("font: %s\n", err.c_str());
         return 2;
+    }
+    // Macro expansion is independent of the font and persists only when the caller keeps its table.
+    {
+        texmath::MacroTable macros;
+        auto check = [](bool ok, const char* message) {
+            if (!ok) { std::printf("FAIL macro: %s\n", message); std::exit(1); }
+        };
+        auto expand = [&](const std::u32string& text) { return texmath::expand_macros(text, macros); };
+        check(expand(U"\\newcommand{\\a}{x}\\a") == U"x", "zero arguments");
+        check(expand(U"\\renewcommand\\a[2][t]{#1+#2}\\a{x}\\a[s]{y}") == U"t+xs+y", "optional argument");
+        check(expand(U"\\def\\b#1#2{#2#1}\\b{1}{2}") == U"21", "def and unbraced name");
+        check(expand(U"\\b{a}{b}") == U"ba", "persistent table");
+        check(expand(U"\\newcommand\\nine[9]{#9#8#7#6#5#4#3#2#1}\\nine123456789") == U"987654321", "nine arguments");
+        for (unsigned count = 1; count <= 9; ++count) {
+            std::u32string definition = U"\\newcommand\\args[";
+            definition += char32_t(U'0' + count);
+            definition += U"]{";
+            for (unsigned i = 1; i <= count; ++i) { definition += U'#'; definition += char32_t(U'0' + i); }
+            definition += U"}\\args";
+            for (unsigned i = 1; i <= count; ++i) definition += char32_t(U'0' + i);
+            std::u32string expected;
+            for (unsigned i = 1; i <= count; ++i) expected += char32_t(U'0' + i);
+            check(expand(definition) == expected, "argument count");
+        }
+        check(expand(U"\\renewcommand{\\frac}[2]{#2+#1}\\frac{a}{b}") == U"b+a", "override builtin");
+        check(expand(U"\\newcommand\\nested[1]{\\b{#1}{z}}\\nested{x}") == U"zx", "nested macros");
+        check(expand(U"\\def\\alias{\\b}\\alias{x}{y}") == U"yx", "macro consumes caller arguments");
+        check(expand(U"\\DeclareMathOperator{\\tr}{tr}\\tr A") == U"\\operatorname{tr} A", "declared operator");
+        check(expand(U"\\DeclareMathOperator*{\\argmin}{argmin}\\argmin_{x}") == U"\\operatorname*{argmin}_{x}",
+              "starred declared operator");
+        check(expand(U"\\tr B") == U"\\operatorname{tr} B", "operator persists across formulas");
+        texmath::collect_macro_definitions(U"\\usepackage{amsmath}\n\\DeclareMathOperator{\\rank}{rank}", macros);
+        check(expand(U"\\rank X") == U"\\operatorname{rank} X", "operator declared in preamble");
+        auto starred = texmath::parse(U"\\argmin_{x}", macros);
+        auto* script = starred.nodes.empty() ? nullptr : std::get_if<texmath::node::Script>(&starred.nodes.front().v);
+        auto* op = script ? std::get_if<texmath::node::Op>(&script->base->v) : nullptr;
+        check(op && op->default_limits && op->name == U"argmin", "starred operator uses display limits");
+        auto declared = texmath::render("\\DeclareMathOperator*{\\argmin}{argmin}\\argmin_{x}", true, 24.0f);
+        auto explicit_op = texmath::render("\\operatorname*{argmin}_{x}", true, 24.0f);
+        const auto* declared_eq = std::get_if<texmath::Equation>(&declared);
+        const auto* explicit_eq = std::get_if<texmath::Equation>(&explicit_op);
+        check(declared_eq && explicit_eq && declared_eq->main.rgba == explicit_eq->main.rgba &&
+              declared_eq->main.width == explicit_eq->main.width && declared_eq->main.height == explicit_eq->main.height,
+              "starred operator matches display-style limits");
+        auto legacy = texmath::parse(U"\\DeclareMathOperator{legacy}");
+        auto* old_op = legacy.nodes.empty() ? nullptr : std::get_if<texmath::node::Op>(&legacy.nodes.front().v);
+        check(old_op && old_op->name == U"legacy", "legacy one-argument operator remains supported");
+
+        try { (void)expand(U"\\def\\d#1,{#1}"); check(false, "delimited def accepted"); }
+        catch (const texmath::ParseError&) {}
+        try { (void)expand(U"\\def\\loop{\\loop}\\loop"); check(false, "recursive macro accepted"); }
+        catch (const texmath::ParseError&) {}
     }
     const std::string mode = pos.empty() ? "corpus" : pos[0];
 

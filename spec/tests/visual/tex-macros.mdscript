@@ -1,0 +1,20 @@
+size 900 400
+open tex-macros.md
+shot first.png
+keys end
+shot second.png
+# Exercise selection, find, PDF and slide layout with zero-height blocks.
+keys ctrl+a
+keys ctrl+f
+type redefinition
+keys esc
+export-pages tex-macros.pdf
+keys f5
+keys right
+keys f5
+# Editor sync/search and a live redefinition must retain block indices.
+editor {"type":"open","doc":"math","path":"","text":"# Live maths\n\n$\\newcommand{\\s}[1]{#1^2}$\n\nBefore $\\s{x}$.\n\n## Next\n\nAfter.\n"}
+editor {"type":"cursor","doc":"math","line":3}
+editor {"type":"search","doc":"math","text":"After","case":false}
+editor {"type":"text","doc":"math","text":"# Live maths\n\n$\\newcommand{\\s}[1]{\\sqrt{#1}}$\n\nBefore $\\s{x}$.\n\n## Next\n\nAfter.\n"}
+editor {"type":"quit"}

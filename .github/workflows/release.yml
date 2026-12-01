@@ -116,6 +116,7 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP $name
           New-Item -ItemType Directory -Force "$dir\fonts" | Out-Null
           Copy-Item build\Release\calligrus.exe $dir
+          Copy-Item build\Release\calligrus-tex.exe $dir
           Copy-Item LICENSE, THIRD-PARTY.md $dir
           Copy-Item assets\fonts\*.txt "$dir\fonts"
           Copy-Item editors "$dir\editors" -Recurse
@@ -173,7 +174,9 @@ jobs:
             '
 
       - name: Check that the build is portable
-        run: bash scripts/check-portable.sh build/calligrus 2.28
+        run: |
+          bash scripts/check-portable.sh build/calligrus 2.28
+          bash scripts/check-portable.sh build/calligrus-tex 2.28
 
       - name: Run the console tests
         run: |
@@ -188,7 +191,7 @@ jobs:
         run: |
           name="calligrus-linux-${{ matrix.arch }}"
           mkdir -p "$name/fonts" "$name/share/applications" "$name/share/icons/hicolor/scalable/apps" "$name/share/icons/hicolor/256x256/apps"
-          cp build/calligrus LICENSE THIRD-PARTY.md "$name/"
+          cp build/calligrus build/calligrus-tex LICENSE THIRD-PARTY.md "$name/"
           cp assets/fonts/*.txt "$name/fonts/"
           cp -r editors "$name/editors"
           cp assets/linux/calligrus.desktop "$name/share/applications/"

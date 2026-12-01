@@ -824,8 +824,8 @@ private:
 
 }  // namespace
 
-Parsed parse(const std::u32string& src) {
-    Parser p(src, 0);
+Parsed parse(const std::u32string& src, MacroTable& macros) {
+    Parser p(expand_macros(src, macros), 0);
     Nodes first = p.row();
     p.skip_ws();
     Nodes nodes;
@@ -843,6 +843,11 @@ Parsed parse(const std::u32string& src) {
         fail("unexpected '" + to_utf8(*c) + "'");
     }
     return Parsed{std::move(nodes), std::move(p.tag_)};
+}
+
+Parsed parse(const std::u32string& src) {
+    MacroTable macros;
+    return parse(src, macros);
 }
 
 }  // namespace texmath

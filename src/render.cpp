@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cctype>
 #include <cmath>
 #include <functional>
 #include <string_view>
@@ -12,6 +13,8 @@
 #include "images.h"
 #include "math.h"
 #include "text_capture.h"
+#include "texmath/parse.h"
+#include "texmath/utf.h"
 
 namespace fs = std::filesystem;
 
@@ -126,13 +129,13 @@ float draw_spans(const Ctx& c, const md::Spans& spans, const Base& base, float x
         if (c.cache.para.size() > 64) c.cache.para.clear();  // (a document of that many huge paragraphs: no need to keep them all)
         RenderCache::ParaLayout& e = c.cache.para[cache_key];
         if (e.sig != sig || e.toks.empty()) {
-            e.toks = fit(tokenize(spans, base, c.fonts, c.theme), width);
+            e.toks = fit(tokenize(spans, base, c.fonts, c.theme, &c.cache.math_expansions), width);
             e.lay = layout_spans(c, e.toks, base, width, align);
             e.sig = sig;
         }
         toks = &e.toks, lay = &e.lay;
     } else {
-        local_toks = fit(tokenize(spans, base, c.fonts, c.theme), width);
+        local_toks = fit(tokenize(spans, base, c.fonts, c.theme, &c.cache.math_expansions), width);
         local_lay = layout_spans(c, local_toks, base, width, align);
     }
 
@@ -163,7 +166,7 @@ std::pair<float, float> measure_cell(const Ctx& c, const md::Spans& spans, const
     const size_t sig = spans_sig(c, spans, base);
     RenderCache::CellWidths& e = c.cache.cell_widths[&spans];
     if (e.sig != sig) {
-        const auto [natural, minimum] = measure(tokenize(spans, base, c.fonts, c.theme));
+        const auto [natural, minimum] = measure(tokenize(spans, base, c.fonts, c.theme, &c.cache.math_expansions));
         e = {sig, natural, minimum};
     }
     return {e.natural, e.minimum};
@@ -177,7 +180,7 @@ const RenderCache::ParaLayout& cell_layout(const Ctx& c, const md::Spans& spans,
     sig = mix(sig, mix(size_t(align), std::hash<float>{}(lay_base.leading)));
     RenderCache::ParaLayout& e = c.cache.cell_para[&spans];
     if (e.sig != sig || e.toks.empty()) {
-        e.toks = fit(tokenize(spans, tok_base, c.fonts, c.theme), width);
+        e.toks = fit(tokenize(spans, tok_base, c.fonts, c.theme, &c.cache.math_expansions), width);
         e.lay = layout_spans(c, e.toks, lay_base, width, align);
         e.sig = sig;
     }
@@ -637,7 +640,7 @@ float draw_table(const Ctx& c, const md::Block& b, float x, float y, float width
         std::vector<const md::Spans*> t(ncols);
         for (size_t i = 0; i < ncols; i++) {
             t[i] = i < row.size() ? &row[i] : &no_text;
-            if (!huge_cell(*t[i])) r[i] = tokenize(*t[i], base, c.fonts, c.theme);
+            if (!huge_cell(*t[i])) r[i] = tokenize(*t[i], base, c.fonts, c.theme, &c.cache.math_expansions);
         }
         cells.push_back(std::move(r));
         texts.push_back(std::move(t));
@@ -810,7 +813,10 @@ float draw_math(const Ctx& c, const md::Block& b, float x, float y, float width)
     // Display math: centred, display style, 1.2x body (like render.rs).
     const float size = c.fonts.body * 1.2f;
     const float pad = size * 0.35f;
-    if (const MathTex* m = math_get(b.text, true, size * 1.1f)) {
+    auto expanded = c.cache.math_expansions.find(&b.text);
+    const std::string& source = expanded == c.cache.math_expansions.end() ? b.text : expanded->second;
+    if (std::all_of(source.begin(), source.end(), [](unsigned char c) { return std::isspace(c); })) return 0.0f;
+    if (const MathTex* m = math_get(source, true, size * 1.1f)) {
         // The formula is centred; a tag (	ag{1}) sits flush right on its baseline. If the two would touch (less than `gap`
         // between them), a centred formula moves left to keep the gap; if even that does not fit the column, the formula and
         // its tag are one wide line that scrolls sideways (a finger drag on Android, Shift + wheel), with the gap between them.
@@ -960,10 +966,33 @@ float draw_images(const Ctx& c, const md::Block& b, float x, float y, float widt
     return y + row_h;
 }
 
+// A definition-only formula has no visible content. Keep its block index and cached position, but no height.
+bool definitions_only(const md::Block& block, const MathExpansions& expansions) {
+    auto blank = [](const std::string& text) {
+        return std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isspace(c); });
+    };
+    auto invisible_math = [&](const std::string& text) {
+        auto it = expansions.find(&text);
+        return it != expansions.end() && blank(it->second);
+    };
+    if (block.kind == md::Block::Kind::Math) return invisible_math(block.text);
+    if (block.kind != md::Block::Kind::Paragraph) return false;
+    bool has_definition = false;
+    for (const auto& span : block.spans) {
+        if (!span.image_src.empty()) return false;
+        if (span.math) {
+            if (!invisible_math(span.text)) return false;
+            has_definition = true;
+        } else if (!blank(span.text)) return false;
+    }
+    return has_definition;
+}
+
 // One block plus the gap after it (`tight` = inside a list item: smaller gaps).
 float draw_block(const Ctx& c, const md::Block& b, float x, float y, float width, bool tight) {
     using K = md::Block::Kind;
     c.cache.rows_now.clear();  // (only the block drawn last may leave rows behind)
+    if (definitions_only(b, c.cache.math_expansions)) return y;
     const float gap = c.fonts.body * (tight ? 0.3f : 0.9f);
     switch (b.kind) {
         case K::Heading: return draw_heading(c, b, x, y, width);
@@ -991,6 +1020,33 @@ RenderResult render_document(ImDrawList* dl, const md::Document& doc, const Font
                              float view_top, float view_bottom, const fs::path& base_dir,
                              Collector& sel, std::optional<TextRange> sel_range, ImU32 highlight,
                              const RenderOptions& opts) {
+    // Resolve maths once in document order, before culling, slides or PDF select blocks.
+    // The expanded text itself is the renderer cache key, so edits to definitions invalidate users.
+    if (cache.math_version != version) {
+        cache.math_expansions.clear();
+        texmath::MacroTable macros;
+        auto resolve_math = [&](const std::string& source) {
+            std::u32string chars;
+            if (!texmath::decode_utf8(source, chars)) return;
+            try {
+                auto expanded = texmath::expand_macros(chars, macros);
+                if (expanded != chars) cache.math_expansions.emplace(&source, texmath::to_utf8(expanded));
+            } catch (const texmath::ParseError&) { /* The renderer shows the original on error. */ }
+        };
+        auto spans = [&](const md::Spans& list) {
+            for (const auto& span : list) if (span.math) resolve_math(span.text);
+        };
+        std::function<void(const md::Block&)> visit = [&](const md::Block& block) {
+            if (block.kind == md::Block::Kind::Math) resolve_math(block.text);
+            spans(block.spans);
+            for (const auto& child : block.children) visit(child);
+            for (const auto& item : block.items) for (const auto& child : item) visit(child);
+            for (const auto& cell : block.header) spans(cell);
+            for (const auto& row : block.rows) for (const auto& cell : row) spans(cell);
+        };
+        for (const auto& block : doc) visit(block);
+        cache.math_version = version;
+    }
     RenderResult out;
     Ctx c{dl, fonts, theme, out, origin.y, theme.text, theme.bold, theme.italic, 0, base_dir, &sel, highlight, cache, opts};
     sel.begin_frame(sel_range, opts.find, opts.find_current);

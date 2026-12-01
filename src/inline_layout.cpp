@@ -253,7 +253,8 @@ static std::vector<float> cut_points(const Tok& t) {
     return out;
 }
 
-std::vector<Tok> tokenize(const md::Spans& spans, const Base& base, const Fonts& fonts, const Theme& theme) {
+std::vector<Tok> tokenize(const md::Spans& spans, const Base& base, const Fonts& fonts, const Theme& theme,
+                          const MathExpansions* math_expansions) {
     std::vector<Tok> out;
     bool last_was_space = true;  // "is the previous token whitespace?" -> decides `glue`
 
@@ -266,7 +267,13 @@ std::vector<Tok> tokenize(const md::Spans& spans, const Base& base, const Fonts&
         bool blank = std::all_of(span.text.begin(), span.text.end(), is_space);
         // Math: typeset by the Rust TeX engine (falls through to monospace source on error).
         if (span.math && !blank) {
-            if (const MathTex* m = math_get(span.text, false, base.size * 1.1f)) {
+            const std::string* source = &span.text;
+            if (math_expansions) {
+                auto it = math_expansions->find(source);
+                if (it != math_expansions->end()) source = &it->second;
+            }
+            if (std::all_of(source->begin(), source->end(), is_space)) continue; // Definition-only formula has no ink or width.
+            if (const MathTex* m = math_get(*source, false, base.size * 1.1f)) {
                 Tok t;
                 t.math = m;
                 t.text = "$" + span.text + "$";  // what copying it gives

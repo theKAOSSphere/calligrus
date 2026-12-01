@@ -35,7 +35,7 @@ Everything here was made using the Claude family of models: `claude-opus-5-5` fo
 
 ## Install
 
-Download the archive for your system from the [Releases](../../releases) page, unzip it, and run `calligrus` (`calligrus.exe` on Windows). There's nothing to install.
+Download the archive for your system from the [Releases](../../releases) page, unzip it, and run `calligrus` (`calligrus.exe` on Windows). There's nothing to install. The archives and the Termux package also include `calligrus-tex`, the TeX renderer described in [Standalone TeX renderer](#standalone-tex-renderer), next to `calligrus`.
 
 | System | Archive |
 | --- | --- |
@@ -152,3 +152,52 @@ let g:calligrus_exe = '/path/to/calligrus'
 Copyright (C) 2026 KαΩSS (theKAOSSphere).
 
 Calligrus is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE](LICENSE). The bundled fonts, libraries, grammars and the sources of the themes are listed with their licences in [THIRD-PARTY.md](THIRD-PARTY.md).
+
+### Standalone TeX renderer
+
+The separately built `calligrus-tex` renders a formula without opening a window. The maths font is embedded in the executable.
+
+```sh
+calligrus-tex '\frac{a}{b}' -o fraction.svg
+calligrus-tex --inline --size 32 -o fraction.png '\frac{a}{b}'
+printf '%s' 'x^2' | calligrus-tex
+```
+
+`--inline` selects text style; `--display` selects display style (the default). `--format svg|png` selects output format, defaulting to SVG; a `.svg` or `.png` output filename takes precedence. `-o FILE` writes to a file instead of stdout. `--scale N` scales the output, `--size PX` sets the PNG font size (default 16), and `--color '#rrggbb'` selects ink (default SVG `currentColor`, PNG black). PNG has a transparent background. `--help` and `--version` print usage and version.
+
+For Emacs math-preview, set:
+
+```elisp
+(setq math-preview-command (list "calligrus-tex" "--math-preview"))
+```
+
+The protocol accepts TeX input and SVG output. It uses request `scale` and `inline` and the `svg.scale` configuration value. Formulas come out at the size MathJax gives them (1 ex = the maths font's x-height), slightly stem-darkened (0.015 em) so they keep MathJax's weight at the small sizes Emacs uses; the plain command line draws the font undarkened. It accepts user macros through `tex/macros` and keeps definitions across requests. `tex.tags` selects automatic equation numbering; labels and references persist across requests. Other MathJax configuration and measurement fields are ignored.
+
+### Org LaTeX previews
+
+Org's external preview process can call `calligrus-tex` for its temporary LaTeX files:
+
+```elisp
+(add-to-list 'org-preview-latex-process-alist
+             '(calligrus :programs ("calligrus-tex")
+               :description "Calligrus TeX to SVG"
+               :message "Install calligrus-tex."
+               :image-input-type "tex" :image-output-type "svg"
+               :image-size-adjust (1.0 . 1.0)
+               :latex-compiler ("calligrus-tex --latex-file %f --check")
+               :image-converter ("calligrus-tex --latex-file %f --scale %S -o %O")))
+(setq org-preview-latex-default-process 'calligrus)
+```
+
+The file mode reads the first maths fragment between the document markers. It uses `\newcommand`,
+`\renewcommand`, undelimited `\def` and `\DeclareMathOperator` from the preamble; packages and other preamble
+commands are ignored. Org foreground and background colours are supported in its `rgb` form. `--check` validates
+without writing an image.
+
+The maths engine does not implement `\let`, `\gdef`, `\edef`, `\global` or `\newenvironment`. Delimited
+`\def` parameters produce an error, and definitions inside a group apply globally. In preview numbering, `alignat`
+and other environments not supported by the engine are unavailable, duplicate `\label`s are not rejected, and
+`tagIndent` accepts only non-negative `em` values. A forward `\eqref` displays `??`, as in math-preview's separate
+formula requests. Macro expansion is not a complete TeX token processor; complex optional-bracket and escaped-hash
+cases may differ. Numbering may differ for nested or non-top-level multiline environments, and SVG labels do not
+include MathJax's hyperlink IDs.

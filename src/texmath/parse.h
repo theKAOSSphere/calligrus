@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -132,6 +133,10 @@ struct Matrix {
     std::vector<std::vector<Nodes>> rows;
     std::optional<char32_t> left, right;
     MatKind kind;
+    // Optional labels for each row, used by clients numbering display environments.
+    std::vector<std::optional<Nodes>> row_tags;
+    bool tags_left = false;
+    float tag_gap = 0.8f;
 };
 struct Font {
     FontStyle style;
@@ -183,7 +188,21 @@ struct Parsed {
     std::optional<Nodes> tag;  // equation tag from `\tag{..}`
 };
 
-// Parse a formula given as Unicode code points. Throws ParseError.
+// User-defined control sequence. Names in MacroTable do not include the backslash.
+struct Macro {
+    std::u32string body;
+    unsigned arguments = 0;
+    std::optional<std::u32string> default_argument;
+};
+using MacroTable = std::map<std::u32string, Macro>;
+
+// Expand definitions and invocations, updating the caller's table. Throws ParseError on malformed or excessive expansion.
+std::u32string expand_macros(const std::u32string& src, MacroTable& macros);
+// Read macro definitions from a preamble, ignoring other commands and comments.
+void collect_macro_definitions(const std::u32string& src, MacroTable& macros);
+
+// Parse a formula given as Unicode code points. The overload preserves definitions across formulas.
 Parsed parse(const std::u32string& src);
+Parsed parse(const std::u32string& src, MacroTable& macros);
 
 }  // namespace texmath

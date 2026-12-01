@@ -1136,6 +1136,26 @@ MBox Layouter::matrix(const node::Matrix& m, Ctx ctx) const {
         }
     }
     body.w = total_w;
+    if (!m.row_tags.empty()) {
+        std::vector<MBox> tags;
+        float tag_width = 0.0f;
+        for (const auto& tag : m.row_tags) {
+            tags.push_back(tag ? row(*tag, cctx) : MBox{});
+            tag_width = max_f(tag_width, tags.back().w);
+        }
+        const float gap = m.tag_gap * cs;
+        if (m.tags_left && tag_width > 0.0f) {
+            MBox shifted;
+            shifted.place(body, tag_width + gap, 0.0f);
+            body = std::move(shifted);
+        }
+        for (size_t i = 0; i < tags.size() && i < nrows; ++i) {
+            if (!m.row_tags[i]) continue;
+            const float x = m.tags_left ? tag_width - tags[i].w : total_w + gap;
+            body.place(tags[i], x, first_baseline - base_y[i]);
+        }
+        if (tag_width > 0.0f) body.w = total_w + gap + tag_width;
+    }
     body.h = max_f(body.h, first_baseline + top);
     body.d = max_f(body.d, -(first_baseline - bottom));
 

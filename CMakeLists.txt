@@ -11,7 +11,7 @@ if(WIN32 AND NOT CALLIGRUS_USE_SYSTEM_LIBS)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
-project(calligrus VERSION 0.6.1 LANGUAGES C CXX)
+project(calligrus VERSION 0.7.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -332,12 +332,16 @@ endif()
 endif()  # NOT CALLIGRUS_ANDROID_APP
 
 # Linux install (`cmake --install build --component calligrus --prefix /usr/local`): the program, its desktop entry for
-# application launchers (rofi's drun, the desktop menus) and the icons. Only calligrus itself, in the "calligrus"
-# component: the fetched libraries bring install rules of their own (headers, static libraries), which are not wanted
-# and are not in this component. The tests and tools are not installed.
+# application launchers (rofi's drun, the desktop menus) and the icons, plus calligrus-tex (the TeX renderer, when that
+# target is configured). Only these, in the "calligrus" component: the fetched libraries bring install rules of their
+# own (headers, static libraries), which are not wanted and are not in this component. The tests and tools are not
+# installed.
 if(CALLIGRUS_LINUX_LIKE)
     include(GNUInstallDirs)
     install(TARGETS calligrus RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT calligrus)
+    if(TARGET calligrus-tex)
+        install(TARGETS calligrus-tex RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT calligrus)
+    endif()
     install(FILES assets/linux/calligrus.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications COMPONENT calligrus)
     install(FILES assets/icon/icon.svg RENAME calligrus.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps COMPONENT calligrus)
     install(FILES assets/icon/icon-256.png RENAME calligrus.png DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps COMPONENT calligrus)

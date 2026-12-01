@@ -5,6 +5,7 @@
 set(TEXMATH_SOURCES
     ${CMAKE_SOURCE_DIR}/src/texmath/texmath.cpp
     ${CMAKE_SOURCE_DIR}/src/texmath/parse.cpp
+    ${CMAKE_SOURCE_DIR}/src/texmath/macros.cpp
     ${CMAKE_SOURCE_DIR}/src/texmath/symbols.cpp
     ${CMAKE_SOURCE_DIR}/src/texmath/layout.cpp
     ${CMAKE_SOURCE_DIR}/src/texmath/raster.cpp
@@ -27,4 +28,31 @@ add_custom_command(TARGET calligrus-texmath-test POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             ${CMAKE_SOURCE_DIR}/assets/fonts/latinmodern-math.otf
             $<TARGET_FILE_DIR:calligrus-texmath-test>/assets/fonts/latinmodern-math.otf)
+
+# Generate only the maths font for the standalone executable and its test.
+set(TEXCLI_FONT_SOURCE ${CMAKE_BINARY_DIR}/texcli_math_font.cpp)
+add_custom_command(OUTPUT ${TEXCLI_FONT_SOURCE}
+    COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_SOURCE_DIR}/assets/fonts/latinmodern-math.otf
+            -DOUT=${TEXCLI_FONT_SOURCE} -DSYMBOL=texcli_math_font -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS ${CMAKE_SOURCE_DIR}/assets/fonts/latinmodern-math.otf ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+    COMMENT "Embedding standalone TeX maths font" VERBATIM)
+add_library(calligrus-tex-font OBJECT ${TEXCLI_FONT_SOURCE})
+
+# calligrus-tex: the standalone TeX maths renderer (SVG/PNG, math-preview protocol). No window, no GL.
+add_executable(calligrus-tex src/texcli/main.cpp src/texcli/svg.cpp ${TEXMATH_SOURCES})
+target_include_directories(calligrus-tex PRIVATE ${Stb_INCLUDE_DIR})
+target_compile_definitions(calligrus-tex PRIVATE CALLIGRUS_VERSION="${PROJECT_VERSION}" _CRT_SECURE_NO_WARNINGS)
+target_link_libraries(calligrus-tex PRIVATE calligrus-tex-font)
+if(MSVC)
+    target_compile_options(calligrus-tex PRIVATE /utf-8 /W4 /permissive-)
+endif()
+add_executable(calligrus-tex-test src/texcli/test.cpp src/texcli/svg.cpp ${TEXMATH_SOURCES})
+target_include_directories(calligrus-tex-test PRIVATE ${Stb_INCLUDE_DIR})
+target_compile_definitions(calligrus-tex-test PRIVATE CALLIGRUS_VERSION="${PROJECT_VERSION}"
+    TEXCLI_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}" _CRT_SECURE_NO_WARNINGS)
+target_link_libraries(calligrus-tex-test PRIVATE calligrus-tex-font)
+if(MSVC)
+    target_compile_options(calligrus-tex-test PRIVATE /utf-8 /W4 /permissive-)
+endif()
+add_dependencies(calligrus-tex-test calligrus-tex)
 endif()

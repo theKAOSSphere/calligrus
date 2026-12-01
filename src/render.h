@@ -103,6 +103,8 @@ constexpr size_t kBackgroundsKey = 0xc2b2ae35;  // (...and so do background pict
 // Remembers each top-level block's height so blocks far outside the visible
 // area can be skipped without laying them out (the Rust version does the same).
 struct RenderCache {
+    MathExpansions math_expansions;  // expanded sources for this document version
+    size_t math_version = SIZE_MAX;
     size_t key = 0;               // document version + width + text size
     std::vector<float> height;    // NaN = not measured yet
     std::vector<float> head_dy;   // headings: outline offset from the block's top

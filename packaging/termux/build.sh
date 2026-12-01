@@ -40,14 +40,15 @@ termux_step_get_source() {
 	cp -a "$TERMUX_SCRIPTDIR/calligrus-src/." "$TERMUX_PKG_SRCDIR/"
 }
 
-# Only the program (the console tests cannot run here, and would only add build time).
+# Only the programs, calligrus and calligrus-tex (the console tests cannot run here, and would only add build time).
 termux_step_make() {
-	cmake --build . --target calligrus -j "$TERMUX_PKG_MAKE_PROCESSES"
+	cmake --build . --target calligrus calligrus-tex -j "$TERMUX_PKG_MAKE_PROCESSES"
 }
 
 # The program, its desktop entry and the icons (the "calligrus" install component, see CMakeLists.txt).
 # The program goes to libexec; bin/calligrus is the launcher (packaging/termux/calligrus-wrapper.sh), which starts the
 # virgl server when virglrenderer-android is installed and then runs the program with CALLIGRUS_LAUNCHER set.
+# bin/calligrus-tex (the TeX renderer, see CMakeLists.txt) is installed as is: it needs no launcher and nothing here moves it.
 termux_step_make_install() {
 	cmake --install . --component calligrus
 	local root="${DESTDIR:-}"
