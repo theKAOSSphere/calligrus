@@ -1,3 +1,6 @@
+#include "../latex/preamble.h"
+#include "../latex/render.h"
+#include "../latex/text_reader.h"
 #include "../texmath/parse.h"
 #include "../texmath/raster.h"
 #include "../texmath/utf.h"
@@ -9,6 +12,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <iterator>
 #include <memory>
@@ -57,11 +61,13 @@ static bool numeric(const char* s, float& out) {
 }
 
 // Process independent line-delimited requests until EOF.
-static int preview(const Layouter& lay, int argc, char** argv) {
+static int preview(const Layouter& lay, int argc, char** argv, float text_width_em = 45.5244f,
+                   bool override_text_width = false) {
     // svg.scale is honoured. svg.exFactor is not: MathJax uses it only to guess the surrounding text's ex, never
     // for the SVG's own size (that is the font's x-height, see svg.cpp).
     float scale = 1;
-    MacroTable macros;
+    latex::PreambleState preamble;
+    MacroTable& macros = preamble.macros;
     Numbering numbering;
     for (int i = 2; i < argc; i++) {
         Json arg;
@@ -137,53 +143,121 @@ static int preview(const Layouter& lay, int argc, char** argv) {
                         double request_scale = j.get("scale").number;
                         if (request_scale <= 0 || request_scale > 1000)
                             throw std::runtime_error("invalid scale");
+                        if (j.get("auxLabels").kind == Json::Object) {
+                            preamble.aux_labels.clear();
+                            for (const auto& [k, v] : j.get("auxLabels").object) {
+                                latex::AuxLabel al;
+                                if (v.kind == Json::String) {
+                                    al.num = v.string;
+                                } else if (v.kind == Json::Object) {
+                                    if (v.get("num").kind == Json::String) al.num = v.get("num").string;
+                                    if (v.get("type").kind == Json::String) al.type = v.get("type").string;
+                                }
+                                if (!al.num.empty()) {
+                                    preamble.aux_labels[k] = al;
+                                    numbering.labels[k] = latex::clean_aux_number(al.num);
+                                }
+                            }
+                        }
                         if (j.get("reset_numbering").kind == Json::Bool && j.get("reset_numbering").boolean) {
                             numbering.count = 0;
+                            numbering.table_count = 0;
+                            numbering.algo_count = 0;
                             if (j.get("reset_from").kind == Json::Number && j.get("reset_from").number >= 0 &&
                                 j.get("reset_from").number < 1000000000)
                                 numbering.count = int(j.get("reset_from").number);
                             numbering.labels.clear();
-                        }
-                        std::u32string chars;
-                        if (!decode_utf8(j.get("payload").string, chars)) throw ParseError("formula is not valid UTF-8");
-                        auto expanded = expand_macros(chars, macros);
-                        auto trial_numbering = numbering;
-                        auto numbered = trial_numbering.process(to_utf8(expanded), !j.get("inline").boolean);
-                        if (!decode_utf8(numbered.text, chars)) throw ParseError("formula is not valid UTF-8");
-                        Parsed parsed = parse(chars);
-                        auto make_tag = [](const std::string& tag) {
-                            std::u32string text;
-                            if (!decode_utf8(tag, text)) throw ParseError("tag is not valid UTF-8");
-                            return parse(text).nodes;
-                        };
-                        bool attached = false;
-                        if (numbered.tags.size() > 1 && parsed.nodes.size() == 1) {
-                            if (auto* matrix = std::get_if<node::Matrix>(&parsed.nodes[0].v)) {
-                                for (const auto& tag : numbered.tags)
-                                    matrix->row_tags.push_back(tag ? std::optional<Nodes>(make_tag(*tag)) : std::nullopt);
-                                matrix->tags_left = numbered.left;
-                                matrix->tag_gap = numbered.gap;
-                                attached = true;
+                            for (const auto& [k, al] : preamble.aux_labels) {
+                                numbering.labels[k] = latex::clean_aux_number(al.num);
                             }
                         }
-                        MBox b = lay.layout(parsed.nodes, !j.get("inline").boolean);
-                        if (!attached && !numbered.tags.empty() && numbered.tags.front()) {
-                            MBox tag = lay.layout(make_tag(*numbered.tags.front()), false);
-                            if (numbered.left) {
-                                MBox shifted;
-                                shifted.place(tag, 0, 0);
-                                shifted.place(b, tag.w + numbered.gap, 0);
-                                shifted.w = tag.w + numbered.gap + b.w;
-                                b = std::move(shifted);
-                            } else {
-                                const float x = b.w + numbered.gap;
-                                b.place(tag, x, 0);
-                                b.w = x + tag.w;
+                        const std::string& raw_payload = j.get("payload").string;
+                        bool explicit_preamble = (j.get("preamble").kind == Json::Bool && j.get("preamble").boolean);
+                        if (explicit_preamble || latex::is_preamble_only(raw_payload)) {
+                            latex::parse_preamble(raw_payload, preamble);
+                            for (const auto& [k, al] : preamble.aux_labels) {
+                                numbering.labels[k] = latex::clean_aux_number(al.num);
                             }
+                            float doc_tw_em = text_width_em;
+                            if (!override_text_width && preamble.layout.known) {
+                                doc_tw_em = preamble.layout.textwidth_em();
+                            }
+                            if (j.get("textWidth").kind == Json::String && !j.get("textWidth").string.empty()) {
+                                float tw = latex::parse_length_em(j.get("textWidth").string, text_width_em, -1.0f);
+                                if (tw > 0.0f && tw <= 1000.0f) doc_tw_em = tw;
+                            }
+                            float doc_tw_ex = doc_tw_em / x_height(lay);
+                            std::ostringstream meta;
+                            meta.imbue(std::locale::classic());
+                            meta << std::setprecision(6) << " data-calligrus-textwidth-ex=\"" << doc_tw_ex << "\"";
+                            payload = svg(lay, MBox{}, scale * static_cast<float>(request_scale), "currentColor",
+                                          kPreviewDarken);
+                            size_t gt = payload.find('>');
+                            if (gt != std::string::npos) payload.insert(gt, meta.str());
+                            type = "svg";
+                        } else if (std::string env = latex::first_environment(raw_payload);
+                                   latex::is_text_environment(env)) {
+                            auto trial_numbering = numbering;
+                            float req_tw = text_width_em;
+                            bool req_override = override_text_width;
+                            if (j.get("textWidth").kind == Json::String && !j.get("textWidth").string.empty()) {
+                                float tw = latex::parse_length_em(j.get("textWidth").string, text_width_em, -1.0f);
+                                if (tw > 0.0f && tw <= 1000.0f) {
+                                    req_tw = tw;
+                                    req_override = true;
+                                }
+                            }
+                            latex::RenderContext rctx{lay, &preamble, req_tw, &trial_numbering.table_count,
+                                                      &trial_numbering.algo_count, &trial_numbering.labels,
+                                                      req_override};
+                            MBox b = latex::render_environment(raw_payload, rctx);
+                            payload = svg(lay, b, scale * static_cast<float>(request_scale), "currentColor",
+                                          kPreviewDarken, {}, true);
+                            numbering = std::move(trial_numbering);
+                            type = "svg";
+                        } else {
+                            std::u32string chars;
+                            if (!decode_utf8(raw_payload, chars)) throw ParseError("formula is not valid UTF-8");
+                            auto expanded = expand_macros(chars, macros);
+                            auto trial_numbering = numbering;
+                            auto numbered = trial_numbering.process(to_utf8(expanded), !j.get("inline").boolean);
+                            if (!decode_utf8(numbered.text, chars)) throw ParseError("formula is not valid UTF-8");
+                            Parsed parsed = parse(chars);
+                            auto make_tag = [](const std::string& tag) {
+                                std::u32string text;
+                                if (!decode_utf8(tag, text)) throw ParseError("tag is not valid UTF-8");
+                                return parse(text).nodes;
+                            };
+                            bool attached = false;
+                            if (numbered.tags.size() > 1 && parsed.nodes.size() == 1) {
+                                if (auto* matrix = std::get_if<node::Matrix>(&parsed.nodes[0].v)) {
+                                    for (const auto& tag : numbered.tags)
+                                        matrix->row_tags.push_back(tag ? std::optional<Nodes>(make_tag(*tag)) : std::nullopt);
+                                    matrix->tags_left = numbered.left;
+                                    matrix->tag_gap = numbered.gap;
+                                    attached = true;
+                                }
+                            }
+                            MBox b = lay.layout(parsed.nodes, !j.get("inline").boolean);
+                            if (!attached && !numbered.tags.empty() && numbered.tags.front()) {
+                                MBox tag = lay.layout(make_tag(*numbered.tags.front()), false);
+                                if (numbered.left) {
+                                    MBox shifted;
+                                    shifted.place(tag, 0, 0);
+                                    shifted.place(b, tag.w + numbered.gap, 0);
+                                    shifted.w = tag.w + numbered.gap + b.w;
+                                    b = std::move(shifted);
+                                } else {
+                                    const float x = b.w + numbered.gap;
+                                    b.place(tag, x, 0);
+                                    b.w = x + tag.w;
+                                }
+                            }
+                            payload = svg(lay, b, scale * static_cast<float>(request_scale), "currentColor",
+                                          kPreviewDarken, {}, !j.get("inline").boolean);
+                            numbering = std::move(trial_numbering);
+                            type = "svg";
                         }
-                        payload = svg(lay, b, scale * static_cast<float>(request_scale), "currentColor", kPreviewDarken);
-                        numbering = std::move(trial_numbering);
-                        type = "svg";
                     } catch (const std::exception& e) {
                         payload = e.what();
                     }
@@ -203,8 +277,10 @@ int texcli_main(int argc, char** argv) {
 #endif
     bool display = true;
     float scale = 1, size = 16;
-    std::string format = "svg", output, color, formula, latex_path, background;
-    MacroTable file_macros;
+    float text_width_em = 45.5244f;  // 16 cm at 10 pt
+    bool override_text_width = false;
+    std::string format = "svg", output, color, formula, latex_path, preamble_path, background;
+    latex::PreambleState file_preamble;
     bool has_formula = false, protocol = false, check_only = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -213,10 +289,11 @@ int texcli_main(int argc, char** argv) {
             return 0;
         }
         if (a == "--help") {
-            std::cout << "Usage: calligrus-tex [--inline|--display] [--format svg|png] [-o "
-                         "FILE] [--scale N] [--size PX] [--color #rrggbb] [FORMULA|-]\n    "
-                         "   calligrus-tex --math-preview [JSON options...]\n"
-                         "       calligrus-tex --latex-file FILE [--check] [-o FILE]\n";
+            std::cout << "Usage: calligrus-tex [--inline|--display] [--format svg|png] [-o FILE]\n"
+                         "                     [--scale N] [--size PX] [--color #rrggbb]\n"
+                         "                     [--preamble FILE] [--text-width LEN] [FORMULA|-]\n"
+                         "       calligrus-tex --math-preview [JSON options...]\n"
+                         "       calligrus-tex --latex-file FILE [--check] [--text-width LEN] [-o FILE]\n";
             return 0;
         }
         if (a == "--math-preview") {
@@ -229,7 +306,8 @@ int texcli_main(int argc, char** argv) {
             display = false;
         else if (a == "--display")
             display = true;
-        else if (a == "-o" || a == "--format" || a == "--scale" || a == "--size" || a == "--color" || a == "--latex-file") {
+        else if (a == "-o" || a == "--format" || a == "--scale" || a == "--size" || a == "--color" ||
+                 a == "--latex-file" || a == "--preamble" || a == "--text-width") {
             if (++i == argc) {
                 std::cerr << "missing option value\n";
                 return 1;
@@ -244,7 +322,17 @@ int texcli_main(int argc, char** argv) {
                 color = v;
             else if (a == "--latex-file")
                 latex_path = v;
-            else if (!numeric(v.c_str(), a == "--scale" ? scale : size)) {
+            else if (a == "--preamble")
+                preamble_path = v;
+            else if (a == "--text-width") {
+                float tw = latex::parse_length_em(v, text_width_em, -1.0f);
+                if (tw <= 0.0f || tw > 1000.0f) {
+                    std::cerr << "invalid --text-width value\n";
+                    return 1;
+                }
+                text_width_em = tw;
+                override_text_width = true;
+            } else if (!numeric(v.c_str(), a == "--scale" ? scale : size)) {
                 std::cerr << "invalid numeric option\n";
                 return 1;
             }
@@ -287,7 +375,13 @@ int texcli_main(int argc, char** argv) {
             throw std::runtime_error(error);
         Layouter lay(std::move(font));
         if (protocol)
-            return preview(lay, argc, argv);
+            return preview(lay, argc, argv, text_width_em, override_text_width);
+        if (!preamble_path.empty()) {
+            std::ifstream pf(fs::path(std::u8string(preamble_path.begin(), preamble_path.end())), std::ios::binary);
+            if (!pf) throw std::runtime_error("cannot open preamble file");
+            std::string pcontent((std::istreambuf_iterator<char>(pf)), {});
+            latex::parse_preamble(pcontent, file_preamble);
+        }
         if (!latex_path.empty()) {
             if (has_formula) throw std::runtime_error("--latex-file cannot be combined with a formula");
             std::ifstream input(fs::path(std::u8string(latex_path.begin(), latex_path.end())), std::ios::binary);
@@ -296,13 +390,22 @@ int texcli_main(int argc, char** argv) {
             auto fragment = latex_fragment(content);
             formula = std::move(fragment.formula);
             display = fragment.display;
-            file_macros = std::move(fragment.macros);
+            file_preamble = std::move(fragment.preamble);
             if (color.empty()) color = fragment.foreground;
             background = fragment.background;
         } else if (!has_formula || formula == "-") {
             formula.assign(std::istreambuf_iterator<char>(std::cin), {});
         }
-        MBox b = layout(lay, formula, display, &file_macros);
+        MBox b;
+        if (std::string env = latex::first_environment(formula); latex::is_text_environment(env)) {
+            int table_counter = 0, algo_counter = 0;
+            std::map<std::string, std::string> labels;
+            latex::RenderContext rctx{lay, &file_preamble, text_width_em, &table_counter, &algo_counter, &labels,
+                                      override_text_width};
+            b = latex::render_environment(formula, rctx);
+        } else {
+            b = layout(lay, formula, display, &file_preamble.macros);
+        }
         if (check_only) return 0;
         std::ofstream file;
         std::ostream* out = &std::cout;

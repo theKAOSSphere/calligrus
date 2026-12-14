@@ -1,5 +1,6 @@
 // Extract a maths fragment and preamble definitions from Org's temporary LaTeX file.
 #pragma once
+#include "../latex/preamble.h"
 #include "../texmath/parse.h"
 #include "../texmath/utf.h"
 #include <algorithm>
@@ -15,6 +16,7 @@ struct LatexFragment {
     std::string foreground;
     std::string background;
     texmath::MacroTable macros;
+    latex::PreambleState preamble;
 };
 
 inline std::string org_color(const std::string& document, const std::string& name) {
@@ -43,9 +45,8 @@ inline LatexFragment latex_fragment(const std::string& source) {
     if (first == std::string::npos || last == std::string::npos || first + begin.size() > last)
         throw texmath::ParseError("missing LaTeX document boundaries");
     LatexFragment result;
-    std::u32string preamble;
-    if (!texmath::decode_utf8(source.substr(0, first), preamble)) throw texmath::ParseError("invalid UTF-8 in preamble");
-    texmath::collect_macro_definitions(preamble, result.macros);
+    latex::parse_preamble(source.substr(0, first), result.preamble);
+    result.macros = result.preamble.macros;
     result.foreground = org_color(source, "fg");
     if (source.find("\\pagecolor{bg}", first) != std::string::npos) result.background = org_color(source, "bg");
     const size_t begin_body = first + begin.size();
@@ -81,10 +82,27 @@ inline LatexFragment latex_fragment(const std::string& source) {
             if (q == std::string::npos || q >= last) throw texmath::ParseError("unclosed environment name");
             std::string name = source.substr(p + 7, q - p - 7);
             std::string base = !name.empty() && name.back() == '*' ? name.substr(0, name.size() - 1) : name;
-            if (base == "equation" || base == "align" || base == "gather" || base == "multline" ||
-                base == "flalign" || base == "eqnarray" || base == "displaymath") {
+            if (base == "equation" || base == "align" || base == "alignat" || base == "gather" ||
+                base == "multline" || base == "flalign" || base == "eqnarray" || base == "displaymath" ||
+                latex::is_text_environment(name)) {
+                std::string open = "\\begin{" + name + "}";
                 std::string close = "\\end{" + name + "}";
-                size_t stop = source.find(close, q + 1);
+                int depth = 1;
+                size_t scan = q + 1, stop = std::string::npos;
+                while (scan < last) {
+                    size_t next_open = source.find(open, scan);
+                    size_t next_close = source.find(close, scan);
+                    if (next_close == std::string::npos || next_close >= last) break;
+                    if (next_open != std::string::npos && next_open < next_close) {
+                        ++depth;
+                        scan = next_open + open.size();
+                    } else if (--depth == 0) {
+                        stop = next_close;
+                        break;
+                    } else {
+                        scan = next_close + close.size();
+                    }
+                }
                 if (stop == std::string::npos || stop >= last) throw texmath::ParseError("unclosed LaTeX environment");
                 result.formula = source.substr(p, stop + close.size() - p);
                 result.display = true;

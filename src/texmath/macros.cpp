@@ -21,14 +21,26 @@ public:
                 continue;
             }
             const std::u32string name = command(input, pos);
-            if (name == U"newcommand" || name == U"renewcommand") {
-                define_command(input, pos);
+            if (name == U"newcommand" || name == U"renewcommand" || name == U"providecommand") {
+                define_command(input, pos, name == U"providecommand");
             } else if (name == U"def") {
                 define_tex(input, pos);
+            } else if (name == U"let") {
+                define_let(input, pos);
             } else if (name == U"DeclareMathOperator" && operator_declaration(input, pos)) {
                 define_operator(input, pos);
             } else if (auto it = macros_.find(name); it != macros_.end()) {
                 const Macro macro = it->second; // expansion may redefine the same macro
+                if (macro.raw) {
+                    std::u32string expanded = macro.body;
+                    if (!expanded.empty() && pos < input.size() && is_ascii_alpha(input[pos])) {
+                        size_t end = expanded.size();
+                        while (end && is_ascii_alpha(expanded[end - 1])) --end;
+                        if (end && expanded[end - 1] == U'\\') expanded += U' ';
+                    }
+                    append(out, expanded);
+                    continue;
+                }
                 if (macro.arguments > 9 || (macro.default_argument && macro.arguments == 0))
                     throw ParseError("invalid macro argument count");
                 std::vector<std::u32string> args;
@@ -81,8 +93,10 @@ public:
                 while (pos < input.size() && input[pos] != U'\n') ++pos;
             } else if (input[pos] == U'\\') {
                 auto name = command(input, pos);
-                if (name == U"newcommand" || name == U"renewcommand") define_command(input, pos);
+                if (name == U"newcommand" || name == U"renewcommand" || name == U"providecommand")
+                    define_command(input, pos, name == U"providecommand");
                 else if (name == U"def") define_tex(input, pos);
+                else if (name == U"let") define_let(input, pos);
                 else if (name == U"DeclareMathOperator" && operator_declaration(input, pos)) define_operator(input, pos);
             } else ++pos;
         }
@@ -154,7 +168,8 @@ private:
         macro.body += text + U"}";
         macros_[std::move(name)] = std::move(macro);
     }
-    void define_command(const std::u32string& s, size_t& p) {
+    void define_command(const std::u32string& s, size_t& p, bool provide = false) {
+        if (p < s.size() && s[p] == U'*') ++p;
         auto name = macro_name(s, p);
         Macro m;
         whitespace(s, p);
@@ -171,7 +186,34 @@ private:
         }
         whitespace(s, p);
         m.body = group(s, p, U'{', U'}');
-        macros_[std::move(name)] = std::move(m);
+        if (!provide || macros_.find(name) == macros_.end())
+            macros_[std::move(name)] = std::move(m);
+    }
+    void define_let(const std::u32string& s, size_t& p) {
+        whitespace(s, p);
+        auto lhs = command(s, p);
+        whitespace(s, p);
+        if (p < s.size() && s[p] == U'=') {
+            ++p;
+            whitespace(s, p);
+        }
+        if (p >= s.size()) throw ParseError("missing target after \\let");
+        if (s[p] == U'\\') {
+            auto rhs = command(s, p);
+            if (auto it = macros_.find(rhs); it != macros_.end()) {
+                macros_[std::move(lhs)] = it->second;
+            } else {
+                Macro m;
+                m.body = U"\\" + rhs;
+                m.raw = true;
+                macros_[std::move(lhs)] = std::move(m);
+            }
+        } else {
+            Macro m;
+            m.body = s.substr(p++, 1);
+            m.raw = true;
+            macros_[std::move(lhs)] = std::move(m);
+        }
     }
     void define_tex(const std::u32string& s, size_t& p) {
         auto name = macro_name(s, p);

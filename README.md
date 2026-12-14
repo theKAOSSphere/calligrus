@@ -194,10 +194,137 @@ The file mode reads the first maths fragment between the document markers. It us
 commands are ignored. Org foreground and background colours are supported in its `rgb` form. `--check` validates
 without writing an image.
 
-The maths engine does not implement `\let`, `\gdef`, `\edef`, `\global` or `\newenvironment`. Delimited
-`\def` parameters produce an error, and definitions inside a group apply globally. In preview numbering, `alignat`
-and other environments not supported by the engine are unavailable, duplicate `\label`s are not rejected, and
+The maths engine does not implement `\gdef`, `\edef`, `\global` or `\newenvironment`. Delimited
+`\def` parameters produce an error, and definitions inside a group apply globally. In preview numbering,
+environments not supported by the engine are unavailable, duplicate `\label`s are not rejected, and
 `tagIndent` accepts only non-negative `em` values. A forward `\eqref` displays `??`, as in math-preview's separate
 formula requests. Macro expansion is not a complete TeX token processor; complex optional-bracket and escaped-hash
 cases may differ. Numbering may differ for nested or non-top-level multiline environments, and SVG labels do not
 include MathJax's hyperlink IDs.
+
+`calligrus-tex` also renders LaTeX tables (`tabular`, `tabular*`, `tabularx`, `table`, `table*`, with `booktabs`,
+`\multicolumn`, `\multirow`, nested tabulars, `\makecell`, `\shortstack` and inline maths) and algorithms
+(`algorithm2e`, `algpseudocode`/`algorithmicx` and `algorithmic`). Text is drawn with Latin Modern Math's glyphs; for
+Times-based documents (`IEEEtran`, or `times`/`mathptmx`/`newtxtext`/`tgtermes` in the preamble) it uses TeX Gyre
+Termes from the local TeX installation when found, and falls back to Latin Modern otherwise. No font is bundled for
+this. `--preamble FILE` loads macros, `\SetKw...` definitions, package options, the class's caption style and
+page/column widths
+(`\documentclass` defaults for `article`/`report`/`book`/`IEEEtran`/`acmart`/`llncs`/`elsarticle`/`revtex4-2`/`amsart`,
+`twocolumn`, `geometry`, and `\setlength`/`\addtolength` on `\textwidth`/`\columnwidth`/`\columnsep`). Normal floats
+use `\columnwidth` and starred floats (`table*`, `algorithm*`) use `\textwidth`, falling back to `16cm` when unknown;
+`--text-width LEN` overrides both. In `--math-preview` mode, a preamble-only request updates the session state
+(including widths) and renders nothing, an optional `textWidth` string field overrides the width for that request, and
+`Table` / `Algorithm` counters persist across requests and reset with `reset_numbering`.
+
+### In-buffer LaTeX previews for Emacs
+
+`editors/emacs/calligrus-tex.el` provides in-buffer SVG previews of LaTeX maths, tables and algorithms directly in
+Emacs (`latex-mode`, `LaTeX-mode` / AUCTeX, and `tex-mode`), without running TeX, Ghostscript, Node, AUCTeX or
+`math-preview`, and without writing any files next to the document.
+
+```elisp
+(add-to-list 'load-path "/path/to/calligrus/editors/emacs")
+(require 'calligrus-tex)
+```
+
+`calligrus-tex-preview-mode` auto-enables in LaTeX/TeX buffers by default (`calligrus-tex-preview-auto-enable`) and
+binds `calligrus-tex-preview-map` under `calligrus-tex-preview-prefix` (default `"C-c $"`). The map mirrors AUCTeX's
+`preview-map` key for key (plus plain-letter forms and `C-l` for Org users):
+
+| Key (under prefix) | Command |
+|:---|:---|
+| `C-p` / `p` / `C-l` | `calligrus-tex-preview-at-point` (toggles off if already previewed) |
+| `C-r` / `r` | `calligrus-tex-preview-region` |
+| `C-e` / `e` | `calligrus-tex-preview-environment` |
+| `C-s` / `s` | `calligrus-tex-preview-section` |
+| `C-b` / `b` | `calligrus-tex-preview-buffer` (resets numbering) |
+| `C-d` / `d` | `calligrus-tex-preview-document` (resets numbering; follows open `\input`/`\include` buffers) |
+| `C-c C-p` / `C-c C-r` / `C-c C-s` / `C-c C-b` / `C-c C-d` | Clear at point / region / section / buffer / document |
+| `C-f` / `f` | `calligrus-tex-preview-reload-preamble` (re-reads preamble and drops cache) |
+| `C-c C-f` / `c f` | `calligrus-tex-preview-restart` |
+| `C-w` / `w` | `calligrus-tex-preview-copy-svg` |
+| `C-i` / `i` | `calligrus-tex-preview-help` |
+
+To keep Ctrl held down across the prefix, set `calligrus-tex-preview-prefix` to `"C-c C-x"` (free in AUCTeX, RefTeX
+and `tex-mode`; Org uses it only in Org buffers), or `"C-c C-p"` to replace AUCTeX's preview prefix outright. Neither
+is the default because Emacs reserves `C-c C-<letter>` for major modes.
+
+Key defcustoms: `calligrus-tex-command` (default `'("calligrus-tex" "--math-preview")`), `calligrus-tex-text-width`
+(nil = infer from preamble, or a length like `"8.9cm"`), `calligrus-tex-aux-directory` (nil = auto-detect `.aux`
+next to master, in `.latexmkrc` `$out_dir`/`$aux_dir`, or in `build/`/`out/`/`_build/`), `calligrus-tex-scale`,
+`calligrus-tex-preview-face` (`'default`), `calligrus-tex-preview-fit` (`t`, scales all table and algorithm previews in
+a buffer by one shared window-width / `\textwidth` factor clamped to `[0.5, calligrus-tex-preview-fit-max-scale]` so
+`table*` fills the window, column floats stay proportional, and maths stays at text size; re-fits every table and
+algorithm preview in the buffer after window resizes, line-number toggles and text scaling, and never makes one wider
+than the window; `nil` keeps non-fit sizes), `calligrus-tex-preview-fit-max-scale` (`3.0`),
+`calligrus-tex-preview-slice-threshold` (`0.75`, nil disables slicing), `calligrus-tex-preview-slice-min-lines` (`2`),
+`calligrus-tex-numbering-mode` (`"ams"`), `calligrus-tex-preview-prefix`, `calligrus-tex-preview-auto-enable` (`t`),
+`calligrus-tex-preview-auto` (`nil`, re-render edited previews after `calligrus-tex-preview-auto-delay` once point
+leaves).
+
+Cross-references, citations and scrolling: if a compiled `.aux` file exists (found via AUCTeX `TeX-master`,
+`%!TEX root`, or the current file, read-only and re-read when its modification time changes, including `\@input`
+chapter `.aux` files), `\ref`, `\eqref`, `\autoref`, `\cref` and `\Cref` resolve to its `\newlabel` entries (taking
+precedence over session counters) and `\cite`/`\citep`/`\citet` (and variants, with notes and multiple keys) resolve to
+its `\bibcite` entries (`[?]` when unknown). Block previews taller than `calligrus-tex-preview-slice-threshold` of the
+window height are sliced in whole device pixels only at SVG-reported safe-cut gaps (`data-calligrus-cuts`, at least
+`calligrus-tex-preview-slice-min-lines` lines per strip) so scrolling stays smooth without cutting glyphs; shorter
+previews stay a single image.
+
+Doom Emacs snippet (binds the map under `SPC m p`):
+
+```elisp
+(use-package! calligrus-tex
+  :load-path "/path/to/calligrus/editors/emacs"
+  :commands (calligrus-tex-preview-mode calligrus-tex-preview-document)
+  :hook ((latex-mode LaTeX-mode tex-mode) . calligrus-tex-preview-mode)
+  :config
+  ;; (setq calligrus-tex-preview-prefix "C-c C-x") ; or "C-c C-p"
+  (map! :localleader
+        :map (latex-mode-map LaTeX-mode-map tex-mode-map)
+        (:prefix ("p" . "preview")
+         "p" #'calligrus-tex-preview-at-point
+         "r" #'calligrus-tex-preview-region
+         "e" #'calligrus-tex-preview-environment
+         "s" #'calligrus-tex-preview-section
+         "b" #'calligrus-tex-preview-buffer
+         "d" #'calligrus-tex-preview-document
+         "f" #'calligrus-tex-preview-reload-preamble
+         "F" #'calligrus-tex-preview-restart
+         "w" #'calligrus-tex-preview-copy-svg
+         "i" #'calligrus-tex-preview-help
+         (:prefix ("c" . "clear")
+          "p" #'calligrus-tex-preview-clear-at-point
+          "r" #'calligrus-tex-preview-clear-region
+          "s" #'calligrus-tex-preview-clear-section
+          "b" #'calligrus-tex-preview-clear-buffer
+          "d" #'calligrus-tex-preview-clear-document))))
+```
+
+Numbering and limitations: `calligrus-tex-preview-buffer` and `calligrus-tex-preview-document` reset counters and
+render in document order so `Table n`, `Algorithm n` and equation numbers match the PDF. Single-item and region
+previews use the session counters as the last run left them; run the buffer or document preview when numbers matter.
+Requires an Emacs build with SVG support (`(image-type-available-p 'svg)`).
+
+Tables and algorithms are a close approximation of LaTeX, not TeX itself. Known differences:
+- Lines wrap only at spaces and explicit hyphens, because there is no hyphenation.
+- Only Times is matched among class fonts. Libertine and Palatino documents use Latin Modern, maths is always Latin Modern, and Termes small caps are imitated with scaled capitals.
+- Author-year citation styles are shown as bracketed labels.
+- These are ignored: custom `\crefname`/`\autorefname`, `\renewcommand{\thetable}`, `\DeclareCaptionFormat`, and `\captionsetup` options other than `font`, `labelfont`, `textfont`, `labelsep`, `justification` and `singlelinecheck`.
+- Rare `adjustbox` keys (`trim`, `clip`, `valign`, `angle`, `cfbox`) are ignored.
+- algorithm2e language options other than English are not supported.
+- Some algorithms differ from pdflatex by a few percent in height: nested end ticks and maths depth.
+- Figures, section headings and footnotes are not previewed.
+- Fitted previews do not shrink below half size.
+
+If you prefer to keep `math-preview` instead of `calligrus-tex.el`, add the table and algorithm environments to
+`math-preview-marks`:
+
+```elisp
+(with-eval-after-load 'math-preview
+  (dolist (env '("tabular" "tabular*" "tabularx" "table" "table*"
+                 "algorithm" "algorithm*" "algorithm2e"
+                 "procedure" "function" "algorithmic"))
+    (add-to-list 'math-preview-marks
+                 (list (format "\\begin{%s}" env) (format "\\end{%s}" env)))))
+```

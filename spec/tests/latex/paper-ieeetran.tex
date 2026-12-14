@@ -1,0 +1,43 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{adjustbox}
+\usepackage[linesnumbered,ruled,vlined]{algorithm2e}
+
+\begin{document}
+
+\begin{table}[htbp]
+\caption{Ablation of the generic classifier across benchmark splits.}
+\label{tab:ieee_demo}
+\centering
+\footnotesize
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Configuration & Macro F1 & Acc. (\%) & Events \\
+\midrule
+Baseline model & 0.742 & 78.1 & 41/46 \\
++ geometry feature & 0.815 & 83.4 & 45/46 \\
++ temporal filter & \textbf{0.848} & \textbf{85.9} & \textbf{46/46} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{algorithm}[htbp]
+\SetAlgoLined
+\SetAlgoNoEnd
+\caption{Generic IEEEtran filter.}
+\label{alg:ieee_demo}
+\footnotesize
+\KwIn{sensor readings $x_1, \dots, x_n$, threshold $\tau > 0$}
+\KwOut{filtered sequence $y_1, \dots, y_n$}
+$y_1 \leftarrow x_1$\;
+\For{$i \leftarrow 2$ \KwTo $n$}{
+  \eIf{$|x_i - y_{i-1}| > \tau$}{
+    $y_i \leftarrow \text{median}(x_{i-1}, x_i)$\;
+  }{
+    $y_i \leftarrow x_i$\;
+  }
+}
+\end{algorithm}
+
+\end{document}

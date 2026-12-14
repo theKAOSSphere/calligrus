@@ -48,11 +48,13 @@ Bounds bounds(const Layouter& lay, const MBox& b) {
     Bounds r{0.0f, -b.d, b.w, b.h};
     for (const Item& it : b.items) {
         if (auto* g = std::get_if<GlyphItem>(&it)) {
-            if (auto bb = lay.face().glyph_bounding_box(g->gid)) {
-                r.x0 = std::fmin(r.x0, g->x + static_cast<float>(bb->x_min) / upem * g->sx);
-                r.x1 = std::fmax(r.x1, g->x + static_cast<float>(bb->x_max) / upem * g->sx);
-                r.y0 = std::fmin(r.y0, g->y + static_cast<float>(bb->y_min) / upem * g->sy);
-                r.y1 = std::fmax(r.y1, g->y + static_cast<float>(bb->y_max) / upem * g->sy);
+            const Font& f = g->font ? *g->font : lay.face();
+            const float fu = g->font ? static_cast<float>(f.units_per_em()) : upem;
+            if (auto bb = f.glyph_bounding_box(g->gid)) {
+                r.x0 = std::fmin(r.x0, g->x + static_cast<float>(bb->x_min) / fu * g->sx);
+                r.x1 = std::fmax(r.x1, g->x + static_cast<float>(bb->x_max) / fu * g->sx);
+                r.y0 = std::fmin(r.y0, g->y + static_cast<float>(bb->y_min) / fu * g->sy);
+                r.y1 = std::fmax(r.y1, g->y + static_cast<float>(bb->y_max) / fu * g->sy);
             }
         } else if (auto* rule = std::get_if<RuleItem>(&it)) {
             r.x0 = std::fmin(r.x0, rule->x);
@@ -102,8 +104,10 @@ std::optional<Raster> rasterize(const Layouter& lay, const MBox& b, float ppem, 
         if (n < skip.size() && skip[n]) continue;
         const Item& it = b.items[n];
         if (auto* g = std::get_if<GlyphItem>(&it)) {
-            Outline ol(ox, oy, g->x, g->y, g->sx, g->sy, upem, ppem);
-            if (lay.face().outline_glyph(g->gid, ol)) {
+            const Font& f = g->font ? *g->font : lay.face();
+            const float fu = g->font ? static_cast<float>(f.units_per_em()) : upem;
+            Outline ol(ox, oy, g->x, g->y, g->sx, g->sy, fu, ppem);
+            if (f.outline_glyph(g->gid, ol)) {
                 if (auto path = ol.pb.finish()) pm.fill_path(*path);
             }
         } else if (auto* l = std::get_if<LineItem>(&it)) {

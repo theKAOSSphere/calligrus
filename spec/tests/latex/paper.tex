@@ -1,0 +1,181 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{makecell}
+\usepackage{adjustbox}
+\usepackage[linesnumbered,ruled,vlined]{algorithm2e}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
+\newcommand{\Oh}{\mathcal{O}}
+\SetKwInOut{Input}{Input}
+\SetKwInOut{Output}{Output}
+\SetKwInOut{Params}{Parameters}
+\SetKwData{Dist}{dist}
+\SetKwData{Queue}{Q}
+\SetKwFunction{Relax}{Relax}
+\SetKwFunction{ExtractMin}{ExtractMin}
+\SetKwProg{Fn}{Function}{:}{}
+
+\title{Benchmarking Iterative Graph and Matrix Solvers}
+\author{Anonymous Authors}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Experimental Results}
+
+\begin{table}[htbp]
+\centering
+\caption{Runtime and error comparison across iterative methods on $n = 10^4$ sparse graphs.}
+\label{tab:methods}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{Runtime (ms)} & \multicolumn{2}{c}{Relative Error} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5}
+Method & Mean & Std & $\norm{r}_2$ & $\Oh(\varepsilon)$ \\
+\midrule
+Jacobi & 42.3 & 1.4 & $1.2 \times 10^{-4}$ & $10^{-4}$ \\
+Gauss--Seidel & 28.1 & 0.9 & $4.5 \times 10^{-6}$ & $10^{-5}$ \\
+Conjugate Gradient & \textbf{11.7} & \textbf{0.3} & $3.1 \times 10^{-9}$ & $10^{-8}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{l|c|p{5.5cm}}
+\toprule
+Category & Complexity & Description \\
+\midrule
+\multirow{2}{*}{Exact} & $\Oh(n^3)$ & Direct Gaussian elimination with partial pivoting for dense systems. \\
+ & $\Oh(n^2)$ & Triangular back-substitution once the $LU$ factors are known. \\
+\midrule
+Iterative & $\Oh(k \cdot m)$ & Sparse matrix-vector products per step over $m$ non-zeros. \\
+\bottomrule
+\end{tabular}
+\caption{Summary of solver classes referenced in Table~\ref{tab:methods}.}
+\label{tab:classes}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Nested cells using inner tabular, \texttt{makecell}, and \texttt{shortstack} inside a booktabs table with a longer caption that wraps onto a second line at the default text width.}
+\label{tab:nested}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Variant & \begin{tabular}[c]{@{}c@{}}Peak\\Memory\end{tabular} & \makecell[c]{Notes\\(per step)} \\
+\midrule
+Dense & \shortstack[r]{$128$ MB\\$256$ MB} & \makecell[l]{Stores full $n \times n$ matrix\\with row-major layout} \\
+Sparse & \begin{tabular}{cc} $12$ & MB \\ $18$ & MB \end{tabular} & Compressed sparse row \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\caption{Per-class classification metrics scaled inside an \texttt{adjustbox} environment with reduced column separation.}
+\label{tab:adjustbox}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Model & \makecell{Macro\\F1} & \makecell{Micro\\F1} & Precision & Recall & Latency (ms) & Params (M) \\
+\midrule
+Baseline Linear & 0.712 & 0.745 & 0.728 & 0.701 & 1.8 & 2.4 \\
+Convolutional Net & 0.798 & 0.816 & 0.805 & 0.792 & 6.4 & 14.2 \\
+Attention Encoder & \textbf{0.839} & \textbf{0.854} & \textbf{0.847} & \textbf{0.831} & 11.2 & 28.5 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\section{Algorithms}
+
+\begin{algorithm}[H]
+\caption{Weighted shortest paths with edge relaxation}
+\label{alg:dijkstra}
+\Input{Directed graph $G = (V, E)$, weights $w : E \to \R_{\ge 0}$, source $s \in V$}
+\Output{Shortest path distances $\Dist[v]$ for all $v \in V$}
+\tcc{Initialise distances and priority queue}
+\ForEach{$v \in V$}{
+    $\Dist[v] \leftarrow \infty$\;
+}
+$\Dist[s] \leftarrow 0$\;
+$\Queue \leftarrow V$\;
+\While{$\Queue \neq \emptyset$}{
+    $u \leftarrow \ExtractMin{\Queue}$\;
+    \ForEach{$(u, v) \in E$}{
+        \eIf{$\Dist[u] + w(u, v) < \Dist[v]$}{
+            $\Dist[v] \leftarrow \Dist[u] + w(u, v)$ \tcp*{relax edge}
+            \Relax{$v, \Dist[v]$}\;
+        }{
+            \tcp*{keep current distance}
+            continue\;
+        }
+    }
+}
+\Return{$\Dist$}\;
+\end{algorithm}
+
+\begin{algorithm}[H]
+\caption{Adaptive step-size search with nested conditions}
+\label{alg:linesearch}
+\KwData{Objective $f : \R^d \to \R$, iterate $x_k$, direction $p_k$}
+\KwResult{Step length $\alpha > 0$}
+\Fn{LineSearch($x_k, p_k$)}{
+    $\alpha \leftarrow 1$\;
+    $c \leftarrow 10^{-4}$\;
+    \While{$f(x_k + \alpha p_k) > f(x_k) + c \alpha \nabla f(x_k)^\top p_k$}{
+        \uIf{$\alpha < 10^{-8}$}{
+            \KwRet{$0$}\;
+        }
+        \Else{
+            $\alpha \leftarrow \alpha / 2$ \tcp*{backtrack}
+        }
+    }
+    \KwRet{$\alpha$}\;
+}
+\end{algorithm}
+
+\begin{algorithm}[H]
+\caption{Preconditioned conjugate gradient with long input/output descriptions}
+\label{alg:pcg}
+\Input{Symmetric positive definite sparse matrix $A \in \R^{n \times n}$ stored in compressed row format, right-hand side vector $b \in \R^n$, and initial guess $x_0 \in \R^n$}
+\Params{Tolerance $\varepsilon > 0$, maximum iteration budget $k_{\max} \in \mathbb{N}$, and symmetric preconditioner $M^{-1}$}
+\Output{Approximate solution $x_k \in \R^n$ satisfying $\norm{b - A x_k}_2 \le \varepsilon \norm{b}_2$ or best iterate at $k_{\max}$}
+$r_0 \leftarrow b - A x_0$\;
+$z_0 \leftarrow M^{-1} r_0$\;
+$p_0 \leftarrow z_0$\;
+\For{$k = 0, 1, \dots, k_{\max} - 1$}{
+    \If{$\norm{r_k}_2 \le \varepsilon \norm{b}_2$}{
+        \Return{$x_k$}\;
+    }
+    $\alpha_k \leftarrow (r_k^\top z_k) / (p_k^\top A p_k)$\;
+    $x_{k+1} \leftarrow x_k + \alpha_k p_k$\;
+    $r_{k+1} \leftarrow r_k - \alpha_k A p_k$\;
+}
+\Return{$x_{k_{\max}}$}\;
+\end{algorithm}
+
+\begin{algorithm}[H]
+\SetAlgoLined
+\SetAlgoNoEnd
+\caption{Two-stage edge filtering with line labels and \texttt{\textbackslash footnotesize}}
+\label{alg:filter}
+\footnotesize
+\KwIn{Greyscale image $I$, threshold $\tau > 0$}
+\KwOut{Binary mask $M$}
+$G \leftarrow \text{Smooth}(I)$\;\nllabel{al:smooth}
+$E \leftarrow \text{Gradient}(G)$\;\nllabel{al:grad}
+\If{$\max(E) > \tau$}{
+    $M \leftarrow (E > \tau)$ \tcp*{from Line~\ref{al:grad}}
+}
+\Return{$M$}\;
+\end{algorithm}
+
+\end{document}

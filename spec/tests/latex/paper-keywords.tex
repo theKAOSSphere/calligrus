@@ -1,0 +1,40 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath}
+\usepackage[linesnumbered,ruled,vlined]{algorithm2e}
+\SetKw{KwFrom}{from}
+
+\begin{document}
+
+\begin{algorithm}[H]
+\caption{Audit of standard algorithm2e keywords and styles.}
+\KwData{graph $G$, source $s$}
+\KwResult{labels \DataSty{lbl} via \FuncSty{eval}(\ArgSty{x}) and \KwSty{custom}}
+\tcc{Block comment covering the main loop}
+\For{$i \leftarrow 1$ \KwTo $n$}{
+  \lIf{$i = 1$}{$x \leftarrow 0$}
+  \uIf{$x > 0$}{
+    $x \leftarrow x - 1$\; \tcp{inline comment}
+  }\uElseIf{$x < 0$}{
+    $x \leftarrow x + 1$\;
+  }\uElse{
+    \lFor{$j \leftarrow n$ \KwFrom $1$}{$x \leftarrow x + j$}
+  }
+}
+\ForEach{$u \in V$}{
+  \ForAll{$v \in N(u)$}{
+    \Switch{$v$}{
+      \uCase{$0$}{$y \leftarrow 0$\;}
+      \lCase{$1$}{$y \leftarrow 1$}
+      \lOther{$y \leftarrow 2$}
+    }
+  }
+}
+\Repeat{$y = 0$}{
+  \Begin{
+    $y \leftarrow y - 1$\;
+  }
+}
+\KwRet{$y$}\;
+\end{algorithm}
+
+\end{document}

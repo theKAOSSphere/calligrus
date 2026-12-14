@@ -38,15 +38,25 @@ add_custom_command(OUTPUT ${TEXCLI_FONT_SOURCE}
     COMMENT "Embedding standalone TeX maths font" VERBATIM)
 add_library(calligrus-tex-font OBJECT ${TEXCLI_FONT_SOURCE})
 
+set(LATEX_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/latex/preamble.cpp
+    ${CMAKE_SOURCE_DIR}/src/latex/text_font.cpp
+    ${CMAKE_SOURCE_DIR}/src/latex/text_reader.cpp
+    ${CMAKE_SOURCE_DIR}/src/latex/text_draw.cpp
+    ${CMAKE_SOURCE_DIR}/src/latex/table.cpp
+    ${CMAKE_SOURCE_DIR}/src/latex/algorithm.cpp
+    ${CMAKE_SOURCE_DIR}/src/latex/render.cpp
+)
+
 # calligrus-tex: the standalone TeX maths renderer (SVG/PNG, math-preview protocol). No window, no GL.
-add_executable(calligrus-tex src/texcli/main.cpp src/texcli/svg.cpp ${TEXMATH_SOURCES})
+add_executable(calligrus-tex src/texcli/main.cpp src/texcli/svg.cpp ${TEXMATH_SOURCES} ${LATEX_SOURCES})
 target_include_directories(calligrus-tex PRIVATE ${Stb_INCLUDE_DIR})
 target_compile_definitions(calligrus-tex PRIVATE CALLIGRUS_VERSION="${PROJECT_VERSION}" _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(calligrus-tex PRIVATE calligrus-tex-font)
 if(MSVC)
     target_compile_options(calligrus-tex PRIVATE /utf-8 /W4 /permissive-)
 endif()
-add_executable(calligrus-tex-test src/texcli/test.cpp src/texcli/svg.cpp ${TEXMATH_SOURCES})
+add_executable(calligrus-tex-test src/texcli/test.cpp src/texcli/svg.cpp ${TEXMATH_SOURCES} ${LATEX_SOURCES})
 target_include_directories(calligrus-tex-test PRIVATE ${Stb_INCLUDE_DIR})
 target_compile_definitions(calligrus-tex-test PRIVATE CALLIGRUS_VERSION="${PROJECT_VERSION}"
     TEXCLI_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}" _CRT_SECURE_NO_WARNINGS)

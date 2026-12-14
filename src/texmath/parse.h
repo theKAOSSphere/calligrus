@@ -31,7 +31,7 @@ enum class Mark { Bar, Brace, None };
 
 // What kind of grid a `node::Matrix` is (changes cell style, alignment, gaps).
 struct MatKind {
-    enum Tag { Matrix, Small, Cases, Aligned, Gathered, Array, Substack } tag = Matrix;
+    enum Tag { Matrix, Small, Cases, Aligned, Alignat, Gathered, Array, Substack } tag = Matrix;
     std::vector<char32_t> cols;  // column alignments ('l'/'c'/'r'), only for Array
 };
 
@@ -193,6 +193,7 @@ struct Macro {
     std::u32string body;
     unsigned arguments = 0;
     std::optional<std::u32string> default_argument;
+    bool raw = false;  // true for \let aliases of built-ins (emitted without re-expanding)
 };
 using MacroTable = std::map<std::u32string, Macro>;
 

@@ -133,8 +133,9 @@ struct GlyphConstruction {
 
 class Font {
 public:
-    // Parse the font. Returns false (with a reason) if it's unusable for math.
-    bool load(std::vector<uint8_t> bytes, std::string* error);
+    // Parse the font. Returns false (with a reason) if it's unusable.
+    // Set `require_math` to false when loading a CFF OpenType text font without a MATH table.
+    bool load(std::vector<uint8_t> bytes, std::string* error, bool require_math = true);
 
     uint16_t units_per_em() const { return upem_; }
 

@@ -1,0 +1,20 @@
+\documentclass[sigconf,nonacm]{acmart}
+\usepackage{booktabs}
+
+\begin{document}
+
+\begin{table}[htbp]
+\caption{Throughput and latency comparison on synthetic workloads.}
+\label{tab:acm_demo}
+\begin{tabular}{lrrr}
+\toprule
+System & Latency (ms) & Throughput (op/s) & Memory (MB) \\
+\midrule
+Baseline & 14.2 & 1,240 & 128 \\
+Cached & 4.8 & 3,910 & 196 \\
+Streaming & \textbf{2.1} & \textbf{8,450} & \textbf{94} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\end{document}

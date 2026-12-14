@@ -33,7 +33,7 @@ std::optional<uint32_t> Font::u32(size_t off) const {
 // Loading
 // ---------------------------------------------------------------------------
 
-bool Font::load(std::vector<uint8_t> bytes, std::string* error) {
+bool Font::load(std::vector<uint8_t> bytes, std::string* error, bool require_math) {
     data_ = std::move(bytes);
     auto bad = [error](const char* why) {
         if (error) *error = why;
@@ -118,7 +118,7 @@ bool Font::load(std::vector<uint8_t> bytes, std::string* error) {
     cff_len_ = cff.length;
     if (!parse_cff(error)) return false;
 
-    if (!math.found) return bad("font has no MATH table");
+    if (!math.found) return require_math ? bad("font has no MATH table") : true;
     return parse_math(math.offset, math.length, error);
 }
 

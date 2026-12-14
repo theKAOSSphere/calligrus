@@ -1,0 +1,26 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath,amssymb}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+
+\begin{document}
+
+\begin{algorithm}[H]
+\caption{Euclidean greatest common divisor}
+\label{alg:gcd}
+\begin{algorithmic}[1]
+\REQUIRE Non-negative integers $a, b$ with $a + b > 0$
+\ENSURE $\gcd(a, b)$
+\WHILE{$b \neq 0$}
+    \STATE $r \leftarrow a \bmod b$ \COMMENT{remainder}
+    \STATE $a \leftarrow b$
+    \STATE $b \leftarrow r$
+\ENDWHILE
+\IF{$a < 0$}
+    \STATE $a \leftarrow -a$
+\ENDIF
+\RETURN $a$
+\end{algorithmic}
+\end{algorithm}
+
+\end{document}

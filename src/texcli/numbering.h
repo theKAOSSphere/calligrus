@@ -22,6 +22,8 @@ public:
     bool left = false;
     float gap = 0.8f;
     int count = 0;
+    int table_count = 0;
+    int algo_count = 0;
     std::map<std::string, std::string> labels;
 
     // Consume numbering commands in source order. Existing labels are available to later formulas.
@@ -38,15 +40,21 @@ public:
             const std::string ending = "\\end{" + env + "}";
             size_t end = source.rfind(ending);
             if (end != std::string::npos && source.find_first_not_of(" \t\r\n", end + ending.size()) == std::string::npos) {
+                std::string base_check = !env.empty() && env.back() == '*' ? env.substr(0, env.size() - 1) : env;
+                if (base_check == "alignat") {
+                    while (p < end && (source[p] == ' ' || source[p] == '\t' || source[p] == '\n' || source[p] == '\r')) ++p;
+                    if (p < end && source[p] == '{') group(source, p);
+                }
                 body_start = p;
                 body_end = end;
             } else env.clear();
         }
         bool starred = !env.empty() && env.back() == '*';
         std::string base = starred ? env.substr(0, env.size() - 1) : env;
-        bool ams = base == "equation" || base == "align" || base == "gather" || base == "multline" ||
-                   base == "flalign" || base == "eqnarray";
-        bool multiline = base == "align" || base == "gather" || base == "flalign" || base == "eqnarray";
+        bool ams = base == "equation" || base == "align" || base == "alignat" || base == "gather" ||
+                   base == "multline" || base == "flalign" || base == "eqnarray";
+        bool multiline = base == "align" || base == "alignat" || base == "gather" || base == "flalign" ||
+                         base == "eqnarray";
         bool automatic = display && !starred && (mode == "all" || (mode == "ams" && ams));
         std::vector<std::string> rows;
         if (multiline && body_start && body_end >= body_start) {

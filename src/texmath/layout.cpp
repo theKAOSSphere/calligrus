@@ -14,7 +14,7 @@ float min_f(float a, float b) { return std::fmin(a, b); }
 
 // Shift every item of `items` by (dx, dy).
 Item shifted(const Item& it, float dx, float dy) {
-    if (auto* g = std::get_if<GlyphItem>(&it)) return GlyphItem{g->gid, g->x + dx, g->y + dy, g->sx, g->sy};
+    if (auto* g = std::get_if<GlyphItem>(&it)) return GlyphItem{g->gid, g->x + dx, g->y + dy, g->sx, g->sy, g->font};
     if (auto* r = std::get_if<RuleItem>(&it)) return RuleItem{r->x + dx, r->y + dy, r->w, r->h};
     const auto& l = std::get<LineItem>(it);
     return LineItem{l.x1 + dx, l.y1 + dy, l.x2 + dx, l.y2 + dy, l.t};
@@ -249,6 +249,19 @@ MBox Layouter::node(const Node& n, Class cls, Ctx ctx) const {
     if (std::holds_alternative<node::Empty>(v) || std::holds_alternative<node::StyleSwitch>(v)) return MBox{};
     if (auto* sp = std::get_if<node::Space>(&v)) return MBox::space(sp->em * s);
     if (auto* sym = std::get_if<node::Sym>(&v)) {
+        // LaTeX's \ldots/\dots (\mathellipsis) and \cdots are three spaced dots (\ldotp/\cdotp with \thinmuskip = 3mu)
+        // rather than a single tight Unicode ellipsis glyph.
+        if (sym->ch == U'…' || sym->ch == U'⋯') {
+            const char32_t dot = (sym->ch == U'…') ? U'.' : U'⋅';
+            MBox d = glyph(dot, ctx);
+            const float thin = (3.0f / 18.0f) * s;
+            MBox b;
+            b.place(d, 0.0f, 0.0f);
+            b.place(d, d.w + thin, 0.0f);
+            b.place(d, 2.0f * (d.w + thin), 0.0f);
+            b.w = 3.0f * d.w + 2.0f * thin;
+            return b;
+        }
         const char32_t c = sym_char(sym->ch, sym->italic, ctx);
         MBox b = glyph(c, ctx);
         // Delimiters don't take an italic correction.
@@ -1035,7 +1048,7 @@ MBox Layouter::matrix(const node::Matrix& m, Ctx ctx) const {
     Style cell_style;
     if (kind == MatKind::Small || kind == MatKind::Substack) {
         cell_style = Style::Script;
-    } else if (kind == MatKind::Aligned || kind == MatKind::Gathered) {
+    } else if (kind == MatKind::Aligned || kind == MatKind::Alignat || kind == MatKind::Gathered) {
         cell_style = ctx.style;
     } else {
         cell_style = ctx.style == Style::Display ? Style::Text : ctx.style;
@@ -1054,7 +1067,7 @@ MBox Layouter::matrix(const node::Matrix& m, Ctx ctx) const {
         for (size_t c = 0; c < r.size(); c++) {
             // In `aligned`, odd columns start after an `&`: a leading empty
             // atom makes `=` get its usual relation spacing.
-            if (kind == MatKind::Aligned && c % 2 == 1) {
+            if ((kind == MatKind::Aligned || kind == MatKind::Alignat) && c % 2 == 1) {
                 Nodes v;
                 v.push_back(node::Group{});
                 v.insert(v.end(), r[c].begin(), r[c].end());
@@ -1073,7 +1086,8 @@ MBox Layouter::matrix(const node::Matrix& m, Ctx ctx) const {
     auto align = [&](size_t c) -> char32_t {
         switch (kind) {
             case MatKind::Cases: return U'l';
-            case MatKind::Aligned: return c % 2 == 0 ? U'r' : U'l';
+            case MatKind::Aligned:
+            case MatKind::Alignat: return c % 2 == 0 ? U'r' : U'l';
             case MatKind::Array: return c < m.kind.cols.size() ? m.kind.cols[c] : U'c';
             default: return U'c';
         }
@@ -1082,6 +1096,7 @@ MBox Layouter::matrix(const node::Matrix& m, Ctx ctx) const {
         switch (kind) {
             case MatKind::Small: return 0.5f * cs;
             case MatKind::Aligned: return c % 2 == 0 ? 0.0f : 2.0f * cs;
+            case MatKind::Alignat: return 0.0f;
             default: return 1.0f * cs;
         }
     };
@@ -1107,7 +1122,7 @@ MBox Layouter::matrix(const node::Matrix& m, Ctx ctx) const {
     // Baseline offsets relative to the first row, going DOWN.
     std::vector<float> base_y(nrows, 0.0f);
     // amsmath adds \jot (0.3em) between rows of aligned/gathered displays.
-    const bool display_rows = kind == MatKind::Aligned || kind == MatKind::Gathered;
+    const bool display_rows = kind == MatKind::Aligned || kind == MatKind::Alignat || kind == MatKind::Gathered;
     const float pitch = display_rows ? 1.5f : 1.2f;
     const float min_gap = display_rows ? 0.3f : 0.2f;
     for (size_t i = 1; i < nrows; i++) {

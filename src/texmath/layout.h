@@ -22,9 +22,11 @@
 namespace texmath {
 
 // A glyph with its origin at (x, y), drawn `sx`/`sy` em wide/tall.
+// `font` is nullptr for the Layouter's default math font, or points to an alternate text font face.
 struct GlyphItem {
     uint16_t gid;
     float x, y, sx, sy;
+    const Font* font = nullptr;
 };
 // A filled rectangle (fraction bars, radical bars, ...). `y` is the bottom edge.
 struct RuleItem {

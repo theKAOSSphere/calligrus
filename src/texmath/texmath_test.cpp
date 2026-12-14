@@ -356,6 +356,37 @@ int main(int argc, char** argv) {
         catch (const texmath::ParseError&) {}
         try { (void)expand(U"\\def\\loop{\\loop}\\loop"); check(false, "recursive macro accepted"); }
         catch (const texmath::ParseError&) {}
+
+        // \let copies current meaning, including built-ins preserved across \renewcommand.
+        {
+            texmath::MacroTable lm;
+            check(texmath::expand_macros(U"\\let\\oldfrac\\frac\\renewcommand{\\frac}[2]{#1/#2}\\oldfrac{a}{b}+\\frac{c}{d}", lm) ==
+                      U"\\frac{a}{b}+c/d",
+                  "let preserves builtin frac across renewcommand");
+            check(texmath::expand_macros(U"\\let\\myf=\\oldfrac\\myf{1}{2}", lm) == U"\\frac{1}{2}",
+                  "let with = copies raw alias");
+            check(texmath::expand_macros(U"\\newcommand{\\foo}{x}\\let\\bar\\foo\\renewcommand{\\foo}{y}\\bar+\\foo", lm) ==
+                      U"x+y",
+                  "let snapshots user macro");
+            texmath::collect_macro_definitions(U"\\let\\savedsqrt\\sqrt\n\\renewcommand{\\sqrt}[1]{(#1)^{1/2}}", lm);
+            check(texmath::expand_macros(U"\\savedsqrt{x}", lm) == U"\\sqrt{x}", "let in preamble collector");
+        }
+
+        // alignat / alignat* / alignedat: parses column count, alternating r/l, zero gap between pairs.
+        {
+            auto p1 = texmath::parse(U"\\begin{alignat}{2}a&=b&c&=d\\\\e&=f&g&=h\\end{alignat}");
+            auto* m1 = p1.nodes.empty() ? nullptr : std::get_if<texmath::node::Matrix>(&p1.nodes.front().v);
+            check(m1 && m1->kind.tag == texmath::MatKind::Alignat && m1->rows.size() == 2 && m1->rows[0].size() == 4,
+                  "alignat parsed as Alignat matrix");
+            auto r_at = texmath::render("\\begin{alignat*}{2}x&=1&y&=2\\end{alignat*}", true, 24.0f);
+            auto r_al = texmath::render("\\begin{align*}x&=1&y&=2\\end{align*}", true, 24.0f);
+            const auto* eq_at = std::get_if<texmath::Equation>(&r_at);
+            const auto* eq_al = std::get_if<texmath::Equation>(&r_al);
+            check(eq_at && eq_al && eq_at->main.em_w < eq_al->main.em_w,
+                  "alignat has no extra gap between column pairs compared to align");
+            auto r_adt = texmath::render("\\begin{alignedat}[t]{2}a&=b&c&=d\\end{alignedat}", true, 24.0f);
+            check(std::holds_alternative<texmath::Equation>(r_adt), "alignedat with optional [t] renders");
+        }
     }
     const std::string mode = pos.empty() ? "corpus" : pos[0];
 

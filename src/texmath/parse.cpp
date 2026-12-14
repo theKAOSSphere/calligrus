@@ -767,13 +767,12 @@ private:
             left = U'{', kind.tag = MatKind::Cases;
         } else if (env == "rcases") {
             right = U'}', kind.tag = MatKind::Cases;
-        } else if (is_one_of(env, {"aligned", "align", "alignedat", "split", "flalign", "eqnarray"})) {
-            if (env == "alignedat") {
-                try {
-                    raw_group();  // the column count; ignored (errors too, like Rust's `let _ =`)
-                } catch (const ParseError&) {
-                }
-            }
+        } else if (is_one_of(env, {"alignat", "alignedat"})) {
+            skip_ws();
+            if (peek() == U'[') bracket_text();  // optional [t]/[b]/[c] alignment for alignedat
+            raw_group();                         // column-pair count argument
+            kind.tag = MatKind::Alignat;
+        } else if (is_one_of(env, {"aligned", "align", "split", "flalign", "eqnarray"})) {
             kind.tag = MatKind::Aligned;
         } else if (is_one_of(env, {"gather", "gathered", "equation", "displaymath", "multline"})) {
             kind.tag = MatKind::Gathered;

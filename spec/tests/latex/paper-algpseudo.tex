@@ -1,0 +1,31 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath,amssymb}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+
+\begin{document}
+
+\begin{algorithm}[H]
+\caption{Binary search in a sorted array}
+\label{alg:binsearch}
+\begin{algorithmic}[1]
+\Require Sorted array $A[0 \dots n-1]$, target value $x$
+\Ensure Index $i$ with $A[i] = x$, or $-1$ if absent
+\Function{BinarySearch}{$A, x$}
+    \State $l \gets 0$, $r \gets n - 1$ \Comment{search bounds}
+    \While{$l \le r$}
+        \State $m \gets \lfloor (l + r) / 2 \rfloor$
+        \If{$A[m] = x$}
+            \State \Return $m$
+        \ElsIf{$A[m] < x$}
+            \State $l \gets m + 1$
+        \Else
+            \State $r \gets m - 1$
+        \EndIf
+    \EndWhile
+    \State \Return $-1$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\end{document}
