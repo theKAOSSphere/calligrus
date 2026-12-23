@@ -435,8 +435,26 @@ static void test_list_gestures() {
     }
 }
 
+// The long press that starts a tab drag (spec 35).
+static void test_resting() {
+    Tracker t(phone());
+    check(!t.resting(1.0, 0.4), "no finger: no long press");
+    t.down(0, 300, 1000, 0.0);
+    check(!t.resting(0.39, 0.4) && t.resting(0.4, 0.4), "a long press after 400 ms of rest");
+    t.move(0, 303, 1002, 0.45);
+    check(t.resting(0.5, 0.4), "a wander within the slop still rests");
+    t.move(0, 340, 1000, 0.55);
+    check(!t.resting(1.0, 0.4), "moved past the slop: not a long press (a swipe)");
+    t.up(0, 340, 1000, 1.1);
+    check(!t.resting(2.0, 0.4), "lifted");
+    t.down(0, 300, 1000, 3.0);
+    t.down(1, 400, 1000, 3.1);
+    check(!t.resting(4.0, 0.4), "two fingers: none");
+}
+
 int main() {
     test_params();
+    test_resting();
     test_drag();
     test_slop();
     test_slop_and_tap();

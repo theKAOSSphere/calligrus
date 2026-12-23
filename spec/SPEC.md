@@ -48,10 +48,15 @@ Active when `vim_keys = true` (default true) and no text field has focus
 | `o`, `Ctrl+B` | toggle the outline panel |
 | `r` | reload (`F5` is slides on / off, §26) |
 | `t` | open the theme picker (§6.1); in slides mode `t` is the presenter clock instead (§26). `g t` / `g T` stay next / previous tab (§34); `T` does nothing |
+| `J` / `K` | activate the tab to the left / right, wrapping, with a count (`3K`) (§34; Vimium's meaning) |
+| `< <` / `> >` | move the current tab left / right, with a count (`2>>`), stopping at the ends (§34) |
+| `x` / `X` | close the current tab (as `Ctrl+W`) / reopen the most recently closed one (§34) |
+| `g 0` / `g $` | first / last tab |
+| `^` | the previously active tab |
 | `Esc` | close find bar (clears the highlights) / cancel pending keys / clear selection |
 
 - Counts: digits before a motion repeat it (`5j`, `3]]`). `0` alone is not a
-  motion (it starts nothing); max count 999. A pending count or `g`/`[`/`]`
+  motion (it starts nothing); max count 999. A pending count or `g`/`[`/`]`/`<`/`>`
   prefix expires after 1.5 s or on any other key.
 - All scrolling goes through the existing smooth-scroll animation. Key scrolls (`j`/`k`/`d`/`u`/
   `f`/`b`, `Ctrl+E`/`Ctrl+Y`, `gg`/`G`) add to where a scroll under way is heading, so quick
@@ -483,6 +488,7 @@ highlighted (`Action::ThemePicker` in `navigation.cpp`; the dropdown itself is `
     one disabled row `No recent files`.
   - `Ctrl+Shift+O` (always active) opens the same popup with keyboard
     navigation: `Up`/`Down` (and `j`/`k`), `Enter` opens, `Esc` closes.
+- **`--editors-dir`** (desktop builds; command line only, no window): prints the absolute path of the folder of editor plugins (`editors/`) and exits 0; if none exists, prints a one-line error on stderr and exits 1. The first folder that exists: `<dir>/editors` (Windows zip, Linux archives), then `<dir>/../share/calligrus/editors` (install), and, only when `<dir>` is `<prefix>/libexec/calligrus` (the Termux package), `<prefix>/share/calligrus/editors`; `<dir>` is the folder of the real executable (symlinks resolved). The path is printed in the system's own form (backslashes on Windows), in UTF-8, which Emacs, Neovim and Vim accept as-is. The lookup is in `src/editors_dir.h`, tested by `calligrus-script-test`.
 - **"Open with" registration** (Windows; Linux: the application menu entry, below): command-line flags, no window.
   - `--register`: per-user (HKCU, no admin). ProgId = `<exe stem>.markdown`
     (so builds with different exe names coexist):
@@ -534,14 +540,20 @@ highlighted (`Action::ThemePicker` in `navigation.cpp`; the dropdown itself is `
   invalid UTF-8 there) is not parsed. The document area shows "NAME is not a text file (looks like
   a PDF). Calligrus shows Markdown and Org files." and an "Open with default app" button (the same
   hand-over to the OS as links to non-Markdown files). Fixture `binary-note`; unit tests in `calligrus-model-test`.
-- **Very large files and data files** (same ways of opening; `md::kMaxFileBytes`, `md::too_large_message`, `md::is_plain_text_path`,
+- **Very large files and data files** (same ways of opening; `md::kMaxFileBytes`, `md::count_text_bytes`, `md::too_large_message`, `md::is_plain_text_path`,
   `md::plain_text_as_markdown`, `md::max_file_bytes`). Laying text out costs hundreds of times the file's size in memory, so the limit
-  depends on the platform. **Android**: a hard limit of **1 MB** (decimal): a bigger file is not read at all and the document area shows
-  the binary note's place with "NAME is too large to display: 7.8 MB, the limit is 1.0 MB." and the "Open with default app" button
-  (`DocState::binary = "too large"`, `DocState::note`). **Desktop (Windows/Linux)**: a soft limit of **50 MB**: a bigger file is not
-  read until asked, the note reads "NAME is 63.2 MB and may take a long time and a lot of memory to display." with two buttons, **Open
-  anyway** (loads the file normally; the choice is `DocState::open_anyway`, kept for reloads and file-change refreshes of that file in
-  that tab, dropped when the tab shows another file) and "Open with default app". Nothing is refused on the desktop. Reproduced on the Android tablet emulator
+  depends on the platform. Only the bytes laid out as text count against the limit: for Markdown files larger than the limit, a fast
+  raw-byte scan before parsing (`md::count_text_bytes`) excludes the payloads (after `,`) of well-formed, closed `data:` URIs in inline
+  images (`![alt](data:...)`), reference-style definitions (`[label]: data:...`), and HTML `<img ... src="data:...">` tags (fenced code
+  blocks, malformed/unclosed URIs, and non-image inline links stay counted). Org does not support `data:` image links, so Org and plain
+  data files (`.csv`, `.tsv`, `.log`) are checked by raw file size without reading them. **Android**: a hard limit of **1 MB** (decimal):
+  a file over the limit is not laid out and the document area shows the binary note's place with "NAME is too large to display: 7.8 MB,
+  the limit is 1.0 MB." (or "1.5 MB of text (excluding embedded images)" when image payloads were excluded) and the "Open with default
+  app" button (`DocState::binary = "too large"`, `DocState::note`); Java still caps incoming files at 64 MB (§35). **Desktop (Windows/Linux)**:
+  a soft limit of **50 MB**: a bigger file is not laid out until asked (and files over 256 MB are refused without pre-scanning), the note
+  reads "NAME is 63.2 MB and may take a long time and a lot of memory to display." (or "NAME has 63.2 MB of text (excluding embedded images)…")
+  with two buttons, **Open anyway** (loads the file normally; the choice is `DocState::open_anyway`, kept for reloads and file-change refreshes
+  of that file in that tab, dropped when the tab shows another file) and "Open with default app". Nothing is refused on the desktop. Reproduced on the Android tablet emulator
   (2 GB RAM image, 4 GB host): a 7.8 MB CSV, parsed as Markdown, is one paragraph of 100 000 soft-wrapped lines; the app grew to 3 GB
   resident and the system's low-memory killer ended it ("min watermark is breached even after kill") a few seconds after the first
   frame; the desktop survived it (12 s to the first frame, hundreds of MB). A 1.95 MB file cost about 580 MB on the emulator, hence the
@@ -743,7 +755,7 @@ Calligrus window per editor session shows whichever previewed buffer is current.
 - Windows-only features compile out cleanly on Linux with a clear message: dark title bar, console attach.
   `--register`/`--unregister` exist on both: "Open with" on Windows, the application menu entry and icons on Linux (§13).
   The windows carry the class `calligrus` (X11 `WM_CLASS`, Wayland app id) that the entry's `StartupWMClass` names; on Windows the window class is `Calligrus` (GLFW's own `GLFW30` is replaced at build time, `cmake/deps.cmake`). `cmake --install build --component calligrus`
-  installs the program, the entry and the icons (Linux only); the release archives hold them under `share/`.
+  installs the program, the entry, the icons and the editor plugins (Linux only; the plugins go to `share/calligrus/editors`); the release archives hold the entry and icons under `share/` and the plugins in `editors/`.
 - Platform pieces with Linux versions (`src/platform_linux.cpp`): monitor work areas (window
   restore check), the Open dialog (`zenity` or `kdialog`, falling back to Calligrus's built-in ImGui file picker in `src/file_picker.cpp` when neither is installed), the system
   font index for the font picker (the standard font directories), opening URLs/files with the OS
@@ -1256,8 +1268,10 @@ renderer: a slide is a range of top-level blocks drawn alone, scaled to the wind
   finished, whether it succeeded or not. The save dialog starts in the real document's folder with
   `<stem of path>.pdf`; a buffer without a path (never saved) starts in the working folder with
   `untitled.pdf`. Both Slides... and Pages... work; the toasts are unchanged. (A file that a link
-  led to is a normal file: exported as such.) While it runs the
-  toast says "Exporting to NAME…" (refreshed); then "Exported N slides to NAME" (N from the
+  led to is a normal file: exported as such.) While it runs the app passes `--progress` to the child, reads its
+  `progress D/T` lines live, and the toast shows `"Exporting to NAME…"` before the first progress line, then
+  `"Exporting to NAME… D of T slides"` (or `"pages"`) with a thin progress bar in the theme's accent colour
+  (without `--progress` the CLI output is unchanged); on finish it shows "Exported N slides to NAME" (N from the
   child's `exported N slides to ...` line; "1 slide") or "Export failed: MSG" (MSG from its
   `export: ...` line, else its last line, else "no answer from the export"; "cannot start the
   export" if it could not be launched). Script mode: the dialog is suppressed (log line); the
@@ -1313,7 +1327,7 @@ Same machinery as the slides export (§26 Export, §27 Export button): the app d
 writes one picture per page into the PDF.
 
 - **Command line**: `calligrus --export OUT.pdf --pages FILE [--paper a4|letter] [--theme NAME]
-  [--body-size PT] [--base-dir DIR] [--scale S]`. Defaults: A4, the config's `light_theme` (paper is light; `--theme`
+  [--body-size PT] [--base-dir DIR] [--scale S] [--progress]`. Defaults: A4, the config's `light_theme` (paper is light; `--theme`
   overrides, any theme name), the config's `body_size` converted to points (`body_size` is a size in logical
   pixels on screen; exports convert at 0.75 pt per px, the CSS convention: 16 px = 12 pt, 13 px = 10 pt;
   rounded to 0.5 pt, kept in 8..64) (`--body-size`: a number of real points, 8 to 64,
@@ -1365,6 +1379,7 @@ writes one picture per page into the PDF.
   current zoom (Ctrl +/-) x 0.75, rounded to 0.5 pt and kept in 8..64 (`pages::export_body_size`): the
   PDF text is as big as the screen text at 100 % display scaling, as a browser prints. The CLI without
   `--body-size` uses `export_body_size(body_size, 1)`; `--body-size PT` is real points.
+  `--progress` emits one `progress D/T` line per finished page for the app's live toast progress bar (§27); without it, CLI output is unchanged.
   **Editor mode**: Pages... (and Slides...) export the editor's text, see §27 Export button.
   **Theme rule**: box off, no `--theme` (the config's `light_theme`); box on, `--theme NAME` with
   the theme on screen now (for `theme = "auto"`: the resolved light or dark theme's name). Slides
@@ -1628,6 +1643,9 @@ buffer the editor has focused).
   or its `x` closes it (the tab to its right becomes the active one, or the last one if it was
   the last; closing a tab that is not the active one keeps the active one); closing the last tab leaves an empty window showing the built-in demo, as
   at start without a file. Vim keys: `gt` / `gT` next / previous.
+- **Reordering**: with the mouse, press on a tab (which activates it, as any click) and drag sideways; past 6 px (times the scale) it is a drag: the tab follows the pointer, drawn over the others, which shift to show where it will land (it passes a neighbour when its leading edge crosses that neighbour's centre); release drops it there. The row scrolls while the pointer is near an end of an over-long row. A press on the `×` or a middle click starts no drag. `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` (always, with or without vim keys) move the current tab one place left / right. No move wraps; the same document stays active; `state.toml`'s `tabs` and `active_tab` follow the new order.
+- **Vim tab keys** (`vim_keys` on, keys on the document; not in slides mode or a text field; Vimium's meanings): `J` / `K` the tab to the left / right (wrapping, like `gT` / `gt`, with a count); `<<` / `>>` move the current tab left / right (count, stopping at the ends; the first `<` / `>` is a pending prefix that times out like `g`); `x` closes the current tab, `X` reopens; `g0` / `g$` the first / last tab; `^` the previously active tab (nothing when that one has been closed, or before the first switch). `H` / `L` (history) and `t` are unchanged.
+- **Reopening** (`X`; `Ctrl+Shift+T` always): the last 20 closed tabs are kept for the session (not saved), each with its path, scroll position and place; the newest comes back at its old place if there is one, else at the end. A file already open again shows its tab instead; a file that is gone is passed over for the one closed before it; closing the built-in demo records nothing. When the only tab is the demo, the reopened file takes its place. On Android the reopened tab is read from its source again (§35).
 - **Global marks** (`'A`) and links to an already-open file switch to its tab; otherwise they open
   in the current tab.
 - **State**: `state.toml` gains `tabs = ['path', ...]` and `active_tab = n`; on start without a
@@ -1651,6 +1669,7 @@ buffer the editor has focused).
     file (all tabs are remembered on every save, not only the active one).
   - Script mode reads the tabs like a normal start (so a test can seed them through `CALLIGRUS_STATE`)
     but never writes the state file; editor mode ignores them.
+- **Order logic** (moving, drop target, closed tabs, previous tab) is `src/tabs.h`, tested by `calligrus-tabs-test`. Visual fixture `tabs-order.mdscript` (with `order-a.md` .. `order-d.md`): the keys above and mouse drags.
 - **Script mode**: `keys ctrl+tab` etc. work; new command `expect-tabs N
   ACTIVE` fails unless N tabs are open and tab ACTIVE (1-based) is active. Visual fixture
   `tabs.mdscript` (with `tabs.md`, `tabs-b.md`, `tabs-with-a-very-long-file-name.md`): a ctrl+click and
@@ -1789,10 +1808,35 @@ sections above. Build: BUILDING.md. Desktop behaviour is unchanged (the visual s
   or plain text, shown as `shared.md`). Java reads the stream (up to 64 MB) with `ContentResolver` and hands the name
   and bytes to native code, which stores them as `<files dir>/opened/<hash of the bytes>/<name>` (the 40 newest are kept)
   and opens that file like a dropped one; the name's extension picks Markdown or Org (spec 25), as on the desktop.
-  Differences: **relative pictures and links next to the document do not resolve** (only the copy is local;
-  absolute `http` pictures are not fetched either, as on the desktop), and a changed original is not reloaded.
-  Links to `http`, `https` and `mailto` open in the system's app; opening a file link to another local file works only
-  inside the copy's folder.
+  Differences: **relative links next to the document do not resolve** (only the copy is local; relative pictures
+  need folder access, below; absolute `http` pictures are not fetched either, as on the desktop), and a changed
+  original is not reloaded. Links to `http`, `https` and `mailto` open in the system's app; opening a file link to
+  another local file works only inside the copy's folder.
+- **Folder access (relative pictures)**: a relative picture (Markdown image, HTML `img`, Org image link) is read from
+  a folder the user granted, not from the private copy's folder.
+  - **Prompt**: when the document has a relative picture that no granted folder covers, a bar under the toolbar reads
+    "Pictures in this document are in its folder. Allow access to show them." with an "Allow" button (a tap anywhere on
+    the bar). No dialog appears on opening. It is offered only for a document with a source that could be in a folder:
+    not for shared text, nor for a `SEND` share whose URI is not a document of a provider (those keep the placeholders).
+  - **Picker**: `ACTION_OPEN_DOCUMENT_TREE`, with `EXTRA_INITIAL_URI` set to the document's folder (external storage) or
+    the document itself (other document providers; the picker may ignore it). Cancelling changes nothing. A folder that
+    does not contain the document shows the toast "That folder doesn't contain this document" and is not kept.
+  - **Remembered**: the tree's read permission is persisted and the tree is listed in `<files dir>/folder-trees.txt`; it
+    serves every document in it and its subfolders, across restarts. A tree whose permission is gone is dropped from the
+    list. Settings has "Folder access: N folders" with "Forget all", which releases the permissions.
+  - **Matching a document to a tree**: the external storage provider by document ID (`primary:Notes/a.md` is inside
+    `primary:Notes`); other providers by the provider's own document path (`findDocumentPath`); else (and for a document
+    that came from another provider or app) by search: a file in the tree with the same name **and the same bytes** as the
+    copy, level by level (at most 6 levels, 300 folders; two such files on one level match nothing). With several trees,
+    the one whose root is highest above the document is used.
+  - **Paths**: subfolders and `../` are followed with `DocumentsContract` child queries (names are matched exactly; `%20`
+    is a space). `../` never goes above the tree's root: it is cut off there, and if the file is then not found the prompt
+    is offered again, for a larger folder.
+  - **Loading**: the queries and reads run on one worker thread, one request per batch of new pictures; each picture is
+    asked for once (Reload asks again). The bytes pass through the cache dir and are decoded on the UI thread, within the
+    limits of §13: 64 MB a file, 64 Mpixel a picture, and the 32 Mpixel document budget, shared with `data:` pictures.
+    "🖼 name" stands in while one loads; "⚠ name" if it cannot be read. When pictures arrive the block at the top of the
+    view stays put.
 - **Folders**: `HOME` and the XDG folders point into the app's files dir (`config/calligrus/config.toml`, `state/`,
   themes), so the config, themes and state work as on Linux; `TMPDIR` is the cache dir. The system theme (night mode) is
   read from the configuration.
@@ -1811,9 +1855,9 @@ sections above. Build: BUILDING.md. Desktop behaviour is unchanged (the visual s
   `STOP`, `SAVE_STATE`, `TERM_WINDOW`), since the process can be killed from then on. ImGui's clock follows real time
   (the frame delta is capped at 5 s, not 0.5 s). Dev switches in the app home: `power_legacy` (the old loop), `power_log`
   (a log line per wait, frame and skipped wake, tag `calligrus`).
-- **Tabs** (§34 with these differences). Two layouts, by window size: a window at least **840 dp wide and 480 dp tall** (Material's "expanded" width; a tablet held sideways, not upright, and not a phone held sideways, which has 411 dp of height) shows the **tab strip**; any other window (phone, phone sideways, tablet upright) has the **tabs button** and its **panel**. Turning the device switches between them with the tabs, scroll positions and the open panel kept (an open panel closes when the strip takes over). **Tabs button and panel.** The toolbar ends with a tabs button (a rounded square holding the number of open tabs, 99+ shown as `:)`, drawn large: the number fills the square, which is 66 % of the button height; last to go into the overflow menu with Open, where it is "Tabs (N)...", and then the panel hangs under the "more" button). Tapping it opens the **tab panel**, a drop-down under the button, in the style of the other popups: right-aligned to the button, or hanging from the right margin when it would not fit left of it (a phone), `min(window width - 16 dp, 360 dp)` wide, inside the system bars and 8 dp from the window's side and bottom edges. At the top a **New tab** row (the file picker; its answer is a new tab) that does not scroll, then one row per tab, **52 dp** tall: the file name (shortened in the middle when long; "Built-in demo" for the demo), the active tab filled with the selection colour, and a **52 x 52 dp `x` box** on the right, set off from the name by a faint vertical rule. The panel is as tall as its rows, up to 60 % of the window height and never below the bottom margin; with more rows the last visible one is cut in half so that it shows the list scrolls, the list scrolls by finger (drag and fling, a thin bar at its right edge), and when opened it shows the active tab (centred). A drag that starts on a row scrolls and switches nothing; a tap on a name switches to that tab and closes the panel, a tap on the `x` closes that tab and keeps the panel open (the tab to its right, or the last one, becomes active, as on the desktop; closing the only tab leaves the demo tab and closes the panel). The panel is modal: a tap outside it closes it and goes no further, and so does the Android **Back key** (it does not leave the app; Back with the panel closed does what it did before). The document underneath gets no touch while the panel is open. **Tab strip.** The desktop strip (§34) at fingers' size, under the toolbar, always shown (even with one tab, the demo included), so the toolbar has no tabs button; the gear stays in the toolbar as there is room. The strip is 52 dp tall, its tabs 48 dp, each with a 48 dp-wide `x` box on the right (shown on every tab: there is no hover) and the name before it; a **+** box (48 dp, pinned at the right end) opens the file picker into a new tab. Tapping a tab switches to it, tapping its `x` closes it (a tap is a click on release; a drag is none). A row wider than the window scrolls by sideways finger drag with a fling (`android_shell::set_tab_strip`: the window layer scrolls it like a wide code block) and the mouse wheel, and keeps the active tab in view. The desktop's strip is unchanged.
+- **Tabs** (§34 with these differences). Two layouts, by window size: a window at least **840 dp wide and 480 dp tall** (Material's "expanded" width; a tablet held sideways, not upright, and not a phone held sideways, which has 411 dp of height) shows the **tab strip**; any other window (phone, phone sideways, tablet upright) has the **tabs button** and its **panel**. Turning the device switches between them with the tabs, scroll positions and the open panel kept (an open panel closes when the strip takes over). **Tabs button and panel.** The toolbar ends with a tabs button (a rounded square holding the number of open tabs, 99+ shown as `:)`, drawn large: the number fills the square, which is 66 % of the button height; last to go into the overflow menu with Open, where it is "Tabs (N)...", and then the panel hangs under the "more" button). Tapping it opens the **tab panel**, a drop-down under the button, in the style of the other popups: right-aligned to the button, or hanging from the right margin when it would not fit left of it (a phone), `min(window width - 16 dp, 360 dp)` wide, inside the system bars and 8 dp from the window's side and bottom edges. At the top a **New tab** row (the file picker; its answer is a new tab) that does not scroll, then one row per tab, **52 dp** tall: the file name (shortened in the middle when long; "Built-in demo" for the demo), the active tab filled with the selection colour, and a **52 x 52 dp `x` box** on the right, set off from the name by a faint vertical rule. The panel is as tall as its rows, up to 60 % of the window height and never below the bottom margin; with more rows the last visible one is cut in half so that it shows the list scrolls, the list scrolls by finger (drag and fling, a thin bar at its right edge), and when opened it shows the active tab (centred). A drag that starts on a row scrolls and switches nothing; a tap on a name switches to that tab and closes the panel, a tap on the `x` closes that tab and keeps the panel open (the tab to its right, or the last one, becomes active, as on the desktop; closing the only tab leaves the demo tab and closes the panel). The panel is modal: a tap outside it closes it and goes no further, and so does the Android **Back key** (it does not leave the app; Back with the panel closed does what it did before). The document underneath gets no touch while the panel is open. **Tab strip.** The desktop strip (§34) at fingers' size, under the toolbar, always shown (even with one tab, the demo included), so the toolbar has no tabs button; the gear stays in the toolbar as there is room. The strip is 52 dp tall, its tabs 48 dp, each with a 48 dp-wide `x` box on the right (shown on every tab: there is no hover) and the name before it; a **+** box (48 dp, pinned at the right end) opens the file picker into a new tab. Tapping a tab switches to it, tapping its `x` closes it (a tap is a click on release; a drag is none). A row wider than the window scrolls by sideways finger drag with a fling (`android_shell::set_tab_strip`: the window layer scrolls it like a wide code block) and the mouse wheel, and keeps the active tab in view. **Reordering** (§34): a finger that rests 400 ms on a tab (a long press; moving past the touch slop first makes it a swipe, which scrolls as above) picks it up (it gets an accent outline) and drags it until the lift drops it; the lift after a long press is no tap (it neither switches nor closes), and other fingers are ignored meanwhile (`android_shell::tab_drag_active`: the finger arrives as a held mouse button). A real mouse drags as on the desktop. In the **tab panel**, a finger resting 400 ms on a tab row's name area (not the "New tab" row and not the `x` box; `android_shell::set_tab_panel` / `panel_drag_active`) lifts that row with an accent outline and drags it vertically while neighbours slide to show where it will land (`tabs::vertical_drag_target`), auto-scrolling near the list's top or bottom edge (`tabs::auto_scroll_speed`); releasing drops it there (panel stays open, active tab stays the same document, `state.toml` order and `active_tab` updated), without switching or closing. Quick vertical swipes still scroll with fling. The desktop's strip is unchanged.
   A document that arrives from Java (picker, "Open with", shared text or file) is opened like a dropped file but **in a new tab** (a desktop drop replaces the tab): the demo tab is replaced by it, and a document that is already open (the copies are named by a hash of the bytes, so the same text is the same path) shows its tab instead. Recent files replace the current tab as on the desktop.
-  **Restoring**: `state.toml` lists the open tabs (`tabs`, `active_tab`, §34) even when there is only one (Android sets `State::keep_single_tab`; the desktop still writes them only for 2 or more), and they are written when the app goes to the background; on a start without a document every listed tab that still exists is reopened, each at its remembered scroll, with the saved active one shown. A tab's file is the private copy `<files dir>/opened/<hash>/<name>`; the 60 newest copies are kept, and the copies of the open tabs count as new (their folders are touched at every state save), so a restored tab always finds its copy. Java also remembers, per copy, the source `content://` URI (`SharedPreferences` "sources": copy to URI and URI to its latest copy), and asks for a persistable read permission on every document it opens (`takePersistableUriPermission`): the picker (`ACTION_OPEN_DOCUMENT`) grants it; "Open with" and shares only when the sending app offers a persistable grant, otherwise the call is refused and nothing is kept. After the tabs are restored, Java re-reads each restored tab's source **when the permission is still held** and the source is readable; a changed text is stored as a new copy and **replaces the document of that tab** (same position, scroll kept); an unchanged one does nothing. **Without** a held permission (a one-time grant, a `file:` URI, shared text, a source that is gone or unreadable) the tab is restored from its private copy, which is the text as it was when it was opened (possibly stale), and **the tab says so**: a thin note under the toolbar, "Saved copy, may be out of date", with a "Reopen" button that opens the system picker; the picked file replaces that tab (same position), and the note goes (also once the tab is refreshed from its source). A tab whose source was re-read, and shared text (no source file), show no note. **Closing a tab** lets go of the persisted read permission of its source (`releasePersistableUriPermission`) unless another open tab shows the same source; the copies removed by the retention limit are forgotten the same way (their permission is released when no newer copy of that source exists). Opening again, by the picker, a source whose text changed since it was read likewise replaces the tab of the older copy (or opens a new tab if that tab was closed). The older copy stays on disk until the retention drops it.
+  **Restoring**: `state.toml` lists the open tabs (`tabs`, `active_tab`, §34) even when there is only one (Android sets `State::keep_single_tab`; the desktop still writes them only for 2 or more), and they are written when the app goes to the background; on a start without a document every listed tab that still exists is reopened, each at its remembered scroll, with the saved active one shown. A tab's file is the private copy `<files dir>/opened/<hash>/<name>`; the 60 newest copies are kept, and the copies of the open tabs count as new (their folders are touched at every state save), so a restored tab always finds its copy. Java also remembers, per copy, the source `content://` URI (`SharedPreferences` "sources": copy to URI and URI to its latest copy), and asks for a persistable read permission on every document it opens (`takePersistableUriPermission`): the picker (`ACTION_OPEN_DOCUMENT`) grants it; "Open with" and shares only when the sending app offers a persistable grant, otherwise the call is refused and nothing is kept. After the tabs are restored, Java re-reads each restored tab's source **when the permission is still held** and the source is readable; a changed text is stored as a new copy and **replaces the document of that tab** (same position, scroll kept); an unchanged one does nothing. **Without** a held permission (a one-time grant, a `file:` URI, shared text, a source that is gone or unreadable) the tab is restored from its private copy, which is the text as it was when it was opened (possibly stale), and **the tab says so**: a thin note under the toolbar, "Saved copy, may be out of date", with a "Reopen" button that opens the system picker; the picked file replaces that tab (same position), and the note goes (also once the tab is refreshed from its source). A tab whose source was re-read, and shared text (no source file), show no note. **Closed tabs** (§34) keep the persisted read permission of their source while they are on the closed-tabs stack: **reopening** one (`X`, `Ctrl+Shift+T`) shows its copy and then re-reads the source as a restored tab is (changed text replaces the document, pictures from granted folders resolve as for any open, without permission the "Saved copy" note shows). The permission is released (`releasePersistableUriPermission`) when the entry leaves the stack (pushed out past 20, or passed over because its copy is gone) and no open tab and no other closed entry has a copy of the same source; a reopened tab closed again is a new entry. The stack is not saved, so at start-up whatever was held only for the last run's closed tabs is released (Java keeps the list of those copies in "sources"). Closed tabs' copies count as new for the retention, and a re-read of a tab closed before the read finished opens nothing. Granted folder trees are not affected. The rules are `tabs::release_plan` (`src/tabs.h`, tested by `calligrus-tabs-test`). The copies removed by the retention limit are forgotten too (their permission is released when no newer copy of that source and no closed tab needs it). Opening again, by the picker, a source whose text changed since it was read likewise replaces the tab of the older copy (or opens a new tab if that tab was closed). The older copy stays on disk until the retention drops it.
   Memory: a tab costs its parsed document (§34); background tabs keep their layout caches (measured on the desktop to save nothing when dropped).
   **Crash-loop guard** (every platform, not in script mode): `loading.marker` in the state folder (next to `state.toml`) names the
   document that is being loaded and shown for the first time. It is written and flushed before a restored tab is loaded, and when the
@@ -1822,7 +1866,7 @@ sections above. Build: BUILDING.md. Desktop behaviour is unchanged (the visual s
   start-up that finds the marker still there knows the last run died on that document: that tab is **not reopened** and leaves the tab
   list (the other tabs restore normally, the demo shows if none is left), and the active tab shows the error row "NAME was not reopened
   because it crashed the app last time" (stays until dismissed). A crash by a build without the guard leaves no marker; what protects
-  an installed state with such a tab is the Android size limit (§13): a saved file over 1 MB restores as the "too large" note and is never
+  an installed state with such a tab is the Android size limit (§13): a saved file over 1 MB of text (excluding embedded `data:` image payloads) restores as the "too large" note and is never
   laid out. Other crashes in such a build can only be caught from the second one on.
 - **Later work**: the soft keyboard, slides and the presenter, PDF export, text selection by long press and handles,
   the outline as a drawer on narrow screens, relative pictures (copy the document's folder, or read it through the storage framework), a share-out, a Play build.
@@ -1874,7 +1918,10 @@ The aim is a machine such as a Raspberry Pi 3B (Mesa vc4: OpenGL 2.1 / OpenGL ES
   `data:[mime][;param]*[;base64],payload`; the payload is percent-decoded (`%0A` breaks a long base64 text into lines; `%20`) and, with
   `;base64`, base64-decoded (either alphabet, whitespace skipped, padding optional); without `;base64` the bytes are the percent-decoded
   text. The picture is cached by `datauri::key` (a 128-bit hash of the whole URI: the URI is not kept, copied into a tooltip, or
-  hashed as a string key); a header that says more than 64 Mpixel is refused before anything is allocated. A URI that is malformed, or
+  hashed as a string key); a header that says more than 64 Mpixel is refused before anything is allocated. On Android, each document also has a
+  **32 Mpixel** (128 MB RGBA uncompressed; `datauri::kMaxDataBudgetPixelsAndroid`) total decoded-pixel budget for embedded pictures so a file packed
+  with large images cannot exhaust tablet RAM; pictures past the budget are refused before decoding and show the same placeholder label with tooltip
+  "image memory budget exceeded" (without poisoning the global cache). Desktop has no per-document budget (only the 64 Mpixel per-picture cap). A URI that is malformed, or
   whose bytes are no picture we decode (SVG is not decoded for files either), is the label `🖼 alt` as before (alt, or "embedded image"
   when there is none; never the URI), with the tip "could not decode the embedded picture". Slides background pictures (§26) still
   ignore `data:`. Unit test `calligrus-datauri-test`; visual fixtures `data-images` (a PNG, an HTML WebP, a broken one, a `%0A`-broken

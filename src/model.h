@@ -115,9 +115,15 @@ std::string binary_message(const std::string& name, const std::string& kind);
 constexpr size_t kMaxFileBytesAndroid = 1000000;
 constexpr size_t kMaxFileBytesDesktop = 50000000;
 constexpr size_t max_file_bytes(bool android) { return android ? kMaxFileBytesAndroid : kMaxFileBytesDesktop; }
+// Bytes of `src` that will be laid out as text: total size minus the payloads (after `,`) of well-formed,
+// closed `data:` URIs in Markdown inline images (`![alt](data:...)`), reference-style definitions
+// (`[label]: data:...`), and HTML `<img ... src="data:...">` tags. Code fences are skipped. Org does not
+// currently support `data:` image links, so callers pass only Markdown sources here.
+size_t count_text_bytes(std::string_view src);
 // The note shown instead of a file of `bytes` bytes that is over the limit. Hard (Android): "name is too large to display: 7.8 MB,
 // the limit is 1.0 MB."; soft (desktop): "name is 63.2 MB and may take a long time and a lot of memory to display."
-std::string too_large_message(const std::string& name, uint64_t bytes, bool android);
+// When `images_excluded` is true, notes that `bytes` is the text size excluding embedded images.
+std::string too_large_message(const std::string& name, uint64_t bytes, bool android, bool images_excluded = false);
 // Files that are data, not documents (.csv, .tsv, .log): shown as plain text, line by line, not parsed as Markdown (whose single
 // newlines would join all the rows into one paragraph).
 bool is_plain_text_path(std::string_view path);

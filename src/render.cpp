@@ -11,6 +11,9 @@
 #include "datauri.h"
 #include "highlight.h"
 #include "images.h"
+#ifdef CALLIGRUS_ANDROID_APP
+#include "android/folder_pictures.h"
+#endif
 #include "math.h"
 #include "text_capture.h"
 #include "texmath/parse.h"
@@ -933,11 +936,27 @@ float draw_images(const Ctx& c, const md::Block& b, float x, float y, float widt
             continue;
         }
         if (embedded) {
-            img = image_get_data(im.src, &zoom_src);
-            if (!img) {  // (not decodable: the label, as for any picture that is not drawn)
-                label("\xF0\x9F\x96\xBC " + name, c.theme.link, im.link, "could not decode the embedded picture");
+            bool budget_exceeded = false;
+            img = image_get_data(im.src, &zoom_src, &c.cache.data_budget, &budget_exceeded);
+            if (!img) {  // (not decodable or over budget: the label, as for any picture that is not drawn)
+                label("\xF0\x9F\x96\xBC " + name, c.theme.link, im.link,
+                      budget_exceeded ? "image memory budget exceeded" : "could not decode the embedded picture");
                 continue;
             }
+#ifdef CALLIGRUS_ANDROID_APP
+        } else if (!c.cache.folder_doc.empty() && folder_pictures::is_relative(im.src)) {  // next to the original (spec 35)
+            const folder_pictures::Picture p = folder_pictures::get(c.cache.folder_doc, im.src, c.cache.data_budget);
+            img = p.image;
+            if (!img) {
+                if (p.state == folder_pictures::State::Pending)
+                    label("\xF0\x9F\x96\xBC " + name, c.theme.link, "", "loading " + im.src);
+                else
+                    label("\xE2\x9A\xA0 " + name, c.theme.error, "",
+                          p.over_budget ? std::string("image memory budget exceeded") : "could not load " + im.src);
+                continue;
+            }
+            zoom_src = p.key;
+#endif
         } else {
             path = resolve(c.base_dir, im.src);
             img = image_get(path);
@@ -1050,9 +1069,14 @@ RenderResult render_document(ImDrawList* dl, const md::Document& doc, const Font
     RenderResult out;
     Ctx c{dl, fonts, theme, out, origin.y, theme.text, theme.bold, theme.italic, 0, base_dir, &sel, highlight, cache, opts};
     sel.begin_frame(sel_range, opts.find, opts.find_current);
-    if (cache.code_version != version) {  // a new document: forget code blocks' scroll state
+    if (cache.code_version != version) {  // a new document: forget code blocks' scroll state and reset image budget
         cache.code.clear();
         cache.dragging = nullptr;
+#ifdef CALLIGRUS_ANDROID_APP
+        cache.data_budget.reset(datauri::max_budget_pixels(true));
+#else
+        cache.data_budget.reset(datauri::max_budget_pixels(false));
+#endif
         cache.code_version = version;
     }
 

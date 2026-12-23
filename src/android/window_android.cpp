@@ -201,13 +201,19 @@ bool g_hcand = false;       // the finger went down on a block that scrolls side
 bool g_hstrip = false;      // ...and it is the tab strip (the finger is a widget finger too: its tap clicks a tab, spec 35)
 float g_strip[4] = {0, 0, 0, 0};  // the tab strip's scrolling part (empty when there is none)
 char g_strip_key = 0;             // (its address names the strip in DocTouch::h_key)
+constexpr double kLongPressS = 0.4;  // ViewConfiguration's long-press time
+int g_tab_drag_id = -1;            // the finger that long-pressed the strip and now drags a tab (-1: none)
+int g_drag_candidate = -1;         // the finger that went down on the strip (or phone tab panel)
+float g_panel[4] = {0, 0, 0, 0};   // the phone tab panel's draggable row region (empty when closed)
+bool g_panel_cand = false;         // the finger went down on a draggable phone tab panel row
+int g_panel_drag_id = -1;          // the finger that long-pressed a panel row and now reorders it (-1: none)
 int g_hlock = 0;            // 0 undecided, 1 vertical (the page), 2 horizontal (the block)
 const void* g_hkey = nullptr;
 Target g_target = kNone;
 float g_region[4] = {0, 0, 0, 0};
 bool g_ui_only = false;
 android_shell::DocTouch g_doc_touch;
-std::vector<std::pair<std::string, std::string>> g_replacements;  // (old copy, new copy) of documents read again from their source
+std::vector<shell::Opened> g_replacements;  // documents read again from their source
 std::deque<std::pair<float, float>> g_clicks;  // taps waiting to be clicked into ImGui
 int g_press_phase = 0;                         // 1: a resting finger holds the button down (see ImGui_ImplGlfw_NewFrame)
 int g_click_phase = 0;                         // 1: the button is down (release it next frame), 2: move the pointer away
@@ -437,6 +443,8 @@ void handle_motion(const GameActivityMotionEvent& e) {
         case AMOTION_EVENT_ACTION_POINTER_DOWN:
             if (index >= int(e.pointerCount)) return;
             xy(index, x, y);
+            if (action == AMOTION_EVENT_ACTION_DOWN) g_tab_drag_id = -1, g_panel_drag_id = -1, g_panel_cand = false;
+            else if (g_tab_drag_id >= 0 || g_panel_drag_id >= 0) return;  // (a second finger while a tab is dragged: ignored)
             if (action == AMOTION_EVENT_ACTION_DOWN || g_target == kNone) g_target = in_region(x, y) ? kDocument : kWidgets;
             if (g_touch_log) log_sample(action == AMOTION_EVENT_ACTION_DOWN ? "down" : "pointer-down", e.pointers[index].id, x, y, t, false, e.eventTime);
             if (action == AMOTION_EVENT_ACTION_POINTER_DOWN && g_hlock == 2) return;  // (a second finger on a block being dragged: ignored)
@@ -453,7 +461,11 @@ void handle_motion(const GameActivityMotionEvent& e) {
                 g_hstrip = false;
                 if (g_target == kWidgets && x >= g_strip[0] && x < g_strip[2] && y >= g_strip[1] && y < g_strip[3]) {  // the tab strip: sideways drags scroll it
                     g_hcand = g_hstrip = true, g_hkey = &g_strip_key;
+                    g_drag_candidate = e.pointers[index].id;
                     g_h->down(e.pointers[index].id, y, x, t);
+                } else if (g_target == kWidgets && x >= g_panel[0] && x < g_panel[2] && y >= g_panel[1] && y < g_panel[3]) {  // phone tab panel row
+                    g_panel_cand = true;
+                    g_drag_candidate = e.pointers[index].id;
                 }
             } else if (g_hcand) {  // two fingers: a pinch, not a block scroll
                 g_h->cancel();
@@ -466,8 +478,12 @@ void handle_motion(const GameActivityMotionEvent& e) {
             if (auto* tr = tracker()) tr->down(e.pointers[index].id, x, y, t);
             break;
         case AMOTION_EVENT_ACTION_MOVE:
-            if (g_rawdrag && ImGui::GetCurrentContext()) {  // a slider drag in the settings window
-                xy(0, x, y);
+            if (g_rawdrag && ImGui::GetCurrentContext()) {  // a slider drag in the settings window, or a tab being dragged
+                const int active_id = g_tab_drag_id >= 0 ? g_tab_drag_id : g_panel_drag_id;
+                int who = 0;
+                for (uint32_t i = 0; i < e.pointerCount; i++)
+                    if (e.pointers[i].id == active_id) who = int(i);
+                xy(who, x, y);
                 source_touch(ImGui::GetIO());
                 ImGui::GetIO().AddMousePosEvent(x, y);
             } else if (auto* tr = tracker()) {
@@ -522,6 +538,11 @@ void handle_motion(const GameActivityMotionEvent& e) {
             if (index >= int(e.pointerCount)) return;
             xy(index, x, y);
             if (g_touch_log) log_sample(action == AMOTION_EVENT_ACTION_UP ? "up" : "pointer-up", e.pointers[index].id, x, y, t, false, e.eventTime);
+            if (g_tab_drag_id >= 0 && e.pointers[index].id != g_tab_drag_id) return;  // (only the dragging finger drops the tab)
+            if (g_panel_drag_id >= 0 && e.pointers[index].id != g_panel_drag_id) return;
+            g_tab_drag_id = -1;
+            g_panel_drag_id = -1;
+            g_panel_cand = false;
             if (g_rawdrag && ImGui::GetCurrentContext()) {
                 source_touch(ImGui::GetIO());
                 ImGui::GetIO().AddMousePosEvent(x, y);
@@ -544,7 +565,9 @@ void handle_motion(const GameActivityMotionEvent& e) {
             if (g_doc) g_doc->cancel();
             if (g_ui) g_ui->cancel();
             if (g_h) g_h->cancel();
-            g_hcand = g_hstrip = false, g_hlock = 0;
+            g_hcand = g_hstrip = g_panel_cand = false, g_hlock = 0;
+            g_tab_drag_id = -1;
+            g_panel_drag_id = -1;
             if (g_rawdrag && ImGui::GetCurrentContext()) {
                 ImGui::GetIO().AddMouseButtonEvent(0, false);
                 g_press_phase = 0;
@@ -613,7 +636,7 @@ bool deliver_opened() {
     bool any = false;
     while (auto o = shell::take_opened()) {
         if (!o->replaces.empty()) {  // a newer read of a document that may be open in a tab: the app decides (take_replacement)
-            g_replacements.push_back({o->replaces, o->path});
+            g_replacements.push_back(*o);
             any = true;
             continue;
         }
@@ -792,6 +815,33 @@ void ImGui_ImplGlfw_NewFrame() {
     g_doc_touch.h_dx = hs.move_y;
     const touch::Step ui = g_ui->update(now);
     for (const touch::Tap& t : ui.taps) g_clicks.push_back({t.x, t.y});
+    // A long press on the tab strip: from here the finger is a held mouse button (as for a slider), which drags the tab.
+    if (g_hstrip && g_target == kWidgets && g_tab_drag_id < 0 && !g_rawdrag && g_click_phase == 0 && g_clicks.empty() && g_ui->resting(now, kLongPressS)) {
+        if (g_press_phase != 1) {
+            source_touch(io);
+            io.AddMousePosEvent(g_ui->start_x(), g_ui->start_y());
+            io.AddMouseButtonEvent(0, true);
+            g_press_phase = 1;
+        }
+        g_tab_drag_id = g_drag_candidate;
+        g_rawdrag = true;
+        g_hcand = g_hstrip = false;
+        g_h->cancel();
+        g_ui->cancel();
+    }
+    // A long press on a phone tab panel row: turn the resting finger into a held mouse button to reorder rows.
+    if (g_panel_cand && g_target == kWidgets && g_panel_drag_id < 0 && !g_rawdrag && g_click_phase == 0 && g_clicks.empty() && g_ui->resting(now, kLongPressS)) {
+        if (g_press_phase != 1) {
+            source_touch(io);
+            io.AddMousePosEvent(g_ui->start_x(), g_ui->start_y());
+            io.AddMouseButtonEvent(0, true);
+            g_press_phase = 1;
+        }
+        g_panel_drag_id = g_drag_candidate;
+        g_rawdrag = true;
+        g_panel_cand = false;
+        g_ui->cancel();
+    }
     // A drag (or the fling after it) on a list: the list under the finger scrolls 1:1, like a native one. The pointer does not
     // move: no hover over the items that pass (it stays off-screen until a press shows or a tap clicks). Two fingers: nothing.
     if (ui.move_y != 0 && !ui.pinching) scroll_list_window(ui.move_y);
@@ -860,6 +910,9 @@ DocTouch doc_touch() { return g_doc_touch; }
 void set_hscroll_blocks(const std::vector<HScrollBlock>& blocks) { g_hblocks = blocks; }
 void set_tab_strip(float x0, float y0, float x1, float y1) { g_strip[0] = x0, g_strip[1] = y0, g_strip[2] = x1, g_strip[3] = y1; }
 const void* tab_strip_key() { return &g_strip_key; }
+bool tab_drag_active() { return g_tab_drag_id >= 0; }
+void set_tab_panel(float x0, float y0, float x1, float y1) { g_panel[0] = x0, g_panel[1] = y0, g_panel[2] = x1, g_panel[3] = y1; }
+bool panel_drag_active() { return g_panel_drag_id >= 0; }
 void doc_touch_hit_end_h() {
     if (g_h) g_h->stop_fling();
 }
@@ -893,7 +946,7 @@ bool touch_busy() {
 void set_light_bars(bool light) { shell::set_light_bars(light); }
 
 void set_background_hook(std::function<void()> hook) { g_background_hook = std::move(hook); }
-std::optional<std::pair<std::string, std::string>> take_replacement() {
+std::optional<shell::Opened> take_replacement() {
     if (g_replacements.empty()) return std::nullopt;
     auto r = std::move(g_replacements.front());
     g_replacements.erase(g_replacements.begin());

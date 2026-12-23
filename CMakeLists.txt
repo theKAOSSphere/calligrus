@@ -11,7 +11,7 @@ if(WIN32 AND NOT CALLIGRUS_USE_SYSTEM_LIBS)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
-project(calligrus VERSION 0.8.0 LANGUAGES C CXX)
+project(calligrus VERSION 0.9.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -125,6 +125,7 @@ set(CALLIGRUS_SOURCES
     src/select.cpp
     src/find.cpp
     src/navigation.cpp
+    src/tabs.cpp
     src/config.cpp
     src/userdir.cpp
     src/theme.cpp
@@ -223,6 +224,18 @@ add_executable(calligrus-nav-test src/nav_test.cpp src/navigation.cpp src/find.c
 target_link_libraries(calligrus-nav-test PRIVATE imgui::imgui)
 if(MSVC)
     target_compile_options(calligrus-nav-test PRIVATE /utf-8 /W4 /permissive-)
+endif()
+
+# Tab order logic: moving, drop target, reopening closed tabs, the previous tab (console, no window).
+add_executable(calligrus-tabs-test src/tabs_test.cpp src/tabs.cpp)
+if(MSVC)
+    target_compile_options(calligrus-tabs-test PRIVATE /utf-8 /W4 /permissive-)
+endif()
+
+# Folder access (Android, spec 35): relative paths, matching a document to a tree, the remembered trees (console, no window).
+add_executable(calligrus-folder-test src/folder_access_test.cpp src/folder_access.cpp)
+if(MSVC)
+    target_compile_options(calligrus-folder-test PRIVATE /utf-8 /W4 /permissive-)
 endif()
 
 # Touch gestures (drag, tap, fling, pinch): synthetic finger events with timestamps (console, no window).
@@ -332,7 +345,7 @@ endif()
 endif()  # NOT CALLIGRUS_ANDROID_APP
 
 # Linux install (`cmake --install build --component calligrus --prefix /usr/local`): the program, its desktop entry for
-# application launchers (rofi's drun, the desktop menus) and the icons, plus calligrus-tex (the TeX renderer, when that
+# application launchers (rofi's drun, the desktop menus), the icons and the editor plugins, plus calligrus-tex (the TeX renderer, when that
 # target is configured). Only these, in the "calligrus" component: the fetched libraries bring install rules of their
 # own (headers, static libraries), which are not wanted and are not in this component. The tests and tools are not
 # installed.
@@ -345,4 +358,6 @@ if(CALLIGRUS_LINUX_LIKE)
     install(FILES assets/linux/calligrus.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications COMPONENT calligrus)
     install(FILES assets/icon/icon.svg RENAME calligrus.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps COMPONENT calligrus)
     install(FILES assets/icon/icon-256.png RENAME calligrus.png DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps COMPONENT calligrus)
+    # The editor plugins, the whole folder as in the release archives (`calligrus --editors-dir` prints where).
+    install(DIRECTORY editors/ DESTINATION ${CMAKE_INSTALL_DATADIR}/calligrus/editors COMPONENT calligrus)
 endif()

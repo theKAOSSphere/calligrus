@@ -25,7 +25,8 @@ namespace {
 // Runs `argv[0]` (searched in PATH) with stdout captured (and stderr, if `with_stderr`; else it
 // goes to /dev/null, as stdin comes from it). Returns the exit code, or -1 if it could not be
 // started; `out` gets what it printed.
-int run_capture(const std::vector<std::string>& argv, std::string& out, bool with_stderr = false) {
+int run_capture(const std::vector<std::string>& argv, std::string& out, bool with_stderr = false,
+                const std::function<void(std::string_view)>& on_chunk = {}) {
     int fds[2];
     if (pipe(fds) != 0) return -1;
     posix_spawn_file_actions_t fa;
@@ -49,7 +50,10 @@ int run_capture(const std::vector<std::string>& argv, std::string& out, bool wit
     }
     char buf[4096];
     for (ssize_t n; (n = read(fds[0], buf, sizeof buf)) > 0 || (n < 0 && errno == EINTR);)
-        if (n > 0) out.append(buf, size_t(n));
+        if (n > 0) {
+            out.append(buf, size_t(n));
+            if (on_chunk) on_chunk(std::string_view(buf, size_t(n)));
+        }
     close(fds[0]);
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
@@ -158,10 +162,11 @@ std::optional<std::filesystem::path> save_pdf_dialog(void*, const std::filesyste
     return std::filesystem::path(std::u8string(out.begin(), out.end()));
 }
 
-int run_and_capture(const std::vector<std::filesystem::path>& argv, std::string& out) {
+int run_and_capture(const std::vector<std::filesystem::path>& argv, std::string& out,
+                    const std::function<void(std::string_view)>& on_chunk) {
     std::vector<std::string> args;
     for (const std::filesystem::path& a : argv) args.push_back(a.string());
-    return run_capture(args, out, true);
+    return run_capture(args, out, true, on_chunk);
 }
 
 bool write_file_atomic(const std::filesystem::path& path, const std::string& bytes) {

@@ -5,12 +5,14 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include <imgui.h>
 
+#include "datauri.h"
 #include "imagefilter.h"
 
 struct LoadedImage {
@@ -27,8 +29,15 @@ const LoadedImage* image_get(const std::filesystem::path& path, const std::vecto
 // kept) and uploaded like a file's. nullptr when the URI is malformed, the bytes are no picture we can decode (or more than
 // 64 Mpixel), or the GPU refused it. `key`, if given, receives the short name the picture is cached under (datauri::key):
 // image_get_key finds it again later (the zoom view).
-const LoadedImage* image_get_data(std::string_view uri, std::string* key = nullptr);
+const LoadedImage* image_get_data(std::string_view uri, std::string* key = nullptr,
+                                  datauri::ImageBudget* budget = nullptr, bool* budget_exceeded = nullptr);
 const LoadedImage* image_get_key(const std::string& key);  // only what image_get_data loaded already
+
+// A picture file that is decoded once and not cached here (the caller keeps the texture and frees it with image_free):
+// refused over the 64 Mpixel cap, and charged to `budget` under `key` (`budget_exceeded` set if it does not fit).
+std::optional<LoadedImage> image_load_once(const std::filesystem::path& path, datauri::ImageBudget& budget, const std::string& key,
+                                           bool* budget_exceeded);
+void image_free(const LoadedImage& image);
 
 // Forget the pictures whose files changed (or appeared) since they were read, so they are
 // loaded again. True if any did (the document must then be measured again).

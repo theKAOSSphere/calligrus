@@ -15,6 +15,7 @@
 
 #include <imgui.h>
 
+#include "datauri.h"
 #include "fonts.h"
 #include "inline_layout.h"
 #include "model.h"
@@ -141,6 +142,8 @@ struct RenderCache {
     const char* dragging = nullptr;  // code block whose scrollbar is being dragged
     float drag_grab = 0;             // mouse x minus thumb x when the drag started
     size_t code_version = SIZE_MAX;  // document version `code` belongs to
+    datauri::ImageBudget data_budget;  // per-document decoded pixel budget for embedded (`data:`) images
+    std::string folder_doc;  // Android: the document's private copy, for pictures read from a granted folder (spec 35)
 };
 
 // A sideways scroll of the block `key` by `dx` px (+ = the content moves right, as a finger drags it; the offset shrinks),

@@ -3,6 +3,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 struct android_app;
 
@@ -16,14 +17,13 @@ void set_app(android_app* a);
 // ACTION_OPEN_DOCUMENT; the result arrives through post_open. `replaces`: the private copy of a tab whose original the user
 // is picking again ("Reopen"): the picked file then takes that tab's place (spec 35).
 void show_open_picker(const std::string& replaces = std::string());
-// A tab was closed (spec 35): the first line is its private copy, the other lines the copies of the tabs still open. Java
-// lets go of the persisted read permission of the source unless another open tab shows the same one.
-void release_source(const std::string& closed_then_open);
 // The tabs that were restored (their private copies, UTF-8 paths, one per line): Java re-reads the originals it may
 // still read and answers through post_open with `replaces` set (spec 35).
 void refresh_sources(const std::string& paths);
 void open_external_url(const std::string& url);
 void set_light_bars(bool light);
+// activity.<name>(byte[]...) with each string as its UTF-8 bytes (folder_pictures.cpp: spec 35).
+void call_activity(const char* name, const std::vector<std::string>& args);
 
 // A document that arrived from Java (the picker, "Open with", share): its display name and bytes. May be
 // called from any thread; the bytes are stored under the app's files dir and the path returned ("" if it could
@@ -34,6 +34,7 @@ std::string post_open(const std::string& name, const std::string& bytes, const s
 struct Opened {
     std::string path;      // the stored copy (UTF-8)
     std::string replaces;  // the copy it replaces, or empty
+    bool refresh = false;  // a re-read of a tab's source (nothing to open if that tab is gone)
 };
 std::optional<Opened> take_opened();  // main thread: the next queued document
 

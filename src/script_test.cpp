@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "editors_dir.h"
 #include "pdf.h"
 #include "script.h"
 
@@ -17,7 +18,30 @@ static int failures = 0;
         }                                                               \
     } while (0)
 
+// `calligrus --editors-dir`: which folder wins, given the program's folder and the folders that exist.
+static void test_editors_dir() {
+    namespace fs = std::filesystem;
+    auto native = [](const char* s) { return fs::path(s).make_preferred(); };
+    auto find = [&](const char* exe_dir, std::vector<const char*> existing) {
+        const auto r = editors_dir::find(fs::path(exe_dir), [&](const fs::path& p) {
+            for (const char* e : existing)
+                if (p == native(e)) return true;
+            return false;
+        });
+        return r ? r->string() : std::string();
+    };
+    const auto s = [&](const char* p) { return native(p).string(); };
+    CHECK(find("/a/zip", {"/a/zip/editors", "/a/share/calligrus/editors"}) == s("/a/zip/editors"));
+    CHECK(find("/usr/local/bin", {"/usr/local/share/calligrus/editors"}) == s("/usr/local/share/calligrus/editors"));
+    CHECK(find("/p/libexec/calligrus", {"/p/share/calligrus/editors"}) == s("/p/share/calligrus/editors"));
+    CHECK(find("/p/other/calligrus", {"/p/share/calligrus/editors"}).empty());
+    CHECK(find("/usr/local/bin", {"/usr/share/calligrus/editors"}).empty());
+    CHECK(find("/a/zip", {}).empty());
+    CHECK(find("", {"editors"}).empty());
+}
+
 int main() {
+    test_editors_dir();
     auto p = script::parse(
         "# c\n\nsize 1000 800\nopen a b.md\nkeys G ctrl+f ctrl+plus esc / [ alt+left\ntype hello  world\n"
         "click 5 6 right\nwheel -3\nwheel 2 10 20\nshot out/a.png\nquit\n");
@@ -128,6 +152,40 @@ int main() {
         CHECK(e && e->raster);
         e = script::export_args({"--raster", "--export", "talk.pdf", "talk.md"}, err);
         CHECK(e && e->raster);
+        // --progress: live progress lines + monotonic merge + toast text
+        e = script::export_args({"--export", "d.pdf", "d.md", "--progress"}, err);
+        CHECK(e && e->progress);
+        e = script::export_args({"--export", "d.pdf", "d.md"}, err);
+        CHECK(e && !e->progress);
+        {
+            auto p = script::parse_export_progress("progress 3/12\n");
+            CHECK(p && p->done == 3 && p->total == 12);
+            p = script::parse_export_progress("  progress 1/1\r\n");
+            CHECK(p && p->done == 1 && p->total == 1);
+            CHECK(!script::parse_export_progress("progress 0/0"));
+            CHECK(!script::parse_export_progress("progress 5/3"));
+            CHECK(!script::parse_export_progress("progress -1/5"));
+            CHECK(!script::parse_export_progress("progress 3/"));
+            CHECK(!script::parse_export_progress("progress /5"));
+            CHECK(!script::parse_export_progress("progress a/b"));
+            CHECK(!script::parse_export_progress("progress 3 12"));
+            CHECK(!script::parse_export_progress("exported 3 pages to d.pdf"));
+            CHECK(!script::parse_export_progress(""));
+            std::optional<script::ExportProgress> cur;
+            CHECK(script::export_progress_toast("deck.pdf", false, cur) == "Exporting to deck.pdf\xE2\x80\xA6");
+            script::merge_export_progress(cur, {3, 12});
+            CHECK(cur && cur->done == 3 && cur->total == 12);
+            CHECK(script::export_progress_toast("doc.pdf", true, cur) == "Exporting to doc.pdf\xE2\x80\xA6 3 of 12 pages");
+            CHECK(script::export_progress_toast("deck.pdf", false, cur) == "Exporting to deck.pdf\xE2\x80\xA6 3 of 12 slides");
+            script::merge_export_progress(cur, {2, 12});  // out-of-order lower done for same total: ignored
+            CHECK(cur && cur->done == 3 && cur->total == 12);
+            script::merge_export_progress(cur, {1, 1});   // total changed: accepted
+            CHECK(cur && cur->done == 1 && cur->total == 1);
+            CHECK(script::export_progress_toast("doc.pdf", true, cur) == "Exporting to doc.pdf\xE2\x80\xA6 1 of 1 page");
+            CHECK(script::export_progress_toast("deck.pdf", false, cur) == "Exporting to deck.pdf\xE2\x80\xA6 1 of 1 slide");
+            script::merge_export_progress(cur, {5, 3});   // invalid (done > total): ignored
+            CHECK(cur && cur->done == 1 && cur->total == 1);
+        }
         for (const std::vector<std::string>& wrong : std::vector<std::vector<std::string>>{
                  {"--export", "dir", "doc.md", "--pages"}, {"--export", "a.pdf", "b.md", "--pages", "--paper", "a3"}, {"--export", "a.pdf", "b.md", "--pages", "--paper"},
                  {"--export", "a.pdf", "b.md", "--pages", "--body-size", "7.5"}, {"--export", "a.pdf", "b.md", "--pages", "--body-size", "65"},

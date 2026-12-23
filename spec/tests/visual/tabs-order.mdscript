@@ -1,0 +1,93 @@
+# Spec 34: reordering tabs and Vimium's tab keys. Four tabs a b c d (the bar is at y = 37); expect-title names the active document.
+size 900 400
+open order-a.md
+click 75 171 ctrl
+keys ctrl+1
+click 78 228 ctrl
+keys ctrl+1
+click 73 260 ctrl
+expect-tabs 4 4
+shot four.png
+# Ctrl+Shift+PageDown / PageUp: one place, no wrap. (a b c d -> b a c d)
+keys ctrl+1
+keys ctrl+shift+pagedown
+expect-tabs 4 2
+expect-title order-a.md — Calligrus
+shot moved-right.png
+keys ctrl+shift+pageup ctrl+shift+pageup
+expect-tabs 4 1
+keys ctrl+shift+pagedown
+# > > / < < with counts, stopping at the ends. (b a c d -> b c a d -> b c d a -> b a c d)
+keys > >
+expect-tabs 4 3
+keys 5 > >
+expect-tabs 4 4
+shot moved-end.png
+keys 2 < <
+expect-tabs 4 2
+keys < <
+expect-tabs 4 1
+expect-title order-a.md — Calligrus
+shot moved-first.png
+keys > >
+# J / K: the tab to the left / right, wrapping, with a count. Now b a c d, a active.
+keys J
+expect-title order-b.md — Calligrus
+keys J
+expect-title order-d.md — Calligrus
+keys K
+expect-title order-b.md — Calligrus
+keys 3 K
+expect-title order-d.md — Calligrus
+keys g 0
+expect-title order-b.md — Calligrus
+keys g $
+expect-title order-d.md — Calligrus
+# ^: the previously active tab, back and forth.
+keys ^
+expect-title order-b.md — Calligrus
+keys ^
+expect-title order-d.md — Calligrus
+# x closes, X reopens at the old place with the old scroll position; Ctrl+Shift+T is the same.
+keys j j
+keys x
+expect-tabs 3 3
+shot closed.png
+keys X
+expect-tabs 4 4
+expect-title order-d.md — Calligrus
+shot reopened.png
+keys g 0 K x
+expect-tabs 3 2
+keys ctrl+shift+t
+expect-tabs 4 2
+expect-title order-a.md — Calligrus
+# Closing the previous tab (middle click on the first, b) leaves ^ with nowhere to go.
+keys g 0 K
+keys ctrl+2
+click 48 37 middle
+expect-tabs 3 1
+keys ^
+expect-tabs 3 1
+expect-title order-a.md — Calligrus
+keys X
+expect-tabs 4 1
+expect-title order-b.md — Calligrus
+# Mouse: a click (hardly moved) only activates; a drag moves the tab, and the pressed tab is the active one. (b a c d)
+drag 135 37 137 37
+expect-tabs 4 2
+drag 48 37 140 37
+expect-tabs 4 2
+expect-title order-b.md — Calligrus
+move 600 300
+shot dragged.png
+drag 135 37 700 37
+expect-tabs 4 4
+expect-title order-b.md — Calligrus
+move 600 300
+shot dragged-end.png
+drag 310 37 2 37
+expect-tabs 4 1
+expect-title order-b.md — Calligrus
+move 600 300
+shot dragged-back.png

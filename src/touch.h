@@ -115,6 +115,8 @@ public:
     bool flinging() const { return flinging_; }
     bool pinching() const { return n_ == 2; }
     bool dragging() const { return dragging_; }  // the slop was crossed along this tracker's axis
+    // One finger has rested on the glass, never beyond the slop, for `for_s` seconds by time `t` (a long press).
+    bool resting(double t, double for_s) const { return n_ == 1 && !moved_ && !dragging_ && !pinched_ && !suppress_tap_ && t - t_down_ >= for_s; }
     // One finger has wandered past the slop without a vertical drag starting: a sideways gesture (a slider).
     bool horizontal() const { return n_ == 1 && moved_ && !dragging_; }
     float start_x() const { return start_x_; }

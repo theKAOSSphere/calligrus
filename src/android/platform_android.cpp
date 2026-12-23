@@ -16,6 +16,7 @@
 #include <mutex>
 #include <sstream>
 
+#include "../tabs.h"
 #include "shell.h"
 
 #define LOG_TAG "calligrus"
@@ -114,10 +115,30 @@ android_app* app() { return g_app; }
 void set_app(android_app* a) { g_app = a; }
 
 void show_open_picker(const std::string& replaces) { call("showOpenPicker", "(Ljava/lang/String;)V", replaces, false); }
-void release_source(const std::string& closed_then_open) { call("releaseSource", "(Ljava/lang/String;)V", closed_then_open, false); }
 void refresh_sources(const std::string& paths) { call("refreshSources", "(Ljava/lang/String;)V", paths, false); }
 void open_external_url(const std::string& url) { call("openUrl", "(Ljava/lang/String;)V", url, false); }
 void set_light_bars(bool light) { call("setLightBars", "(Z)V", "", light); }
+
+void call_activity(const char* name, const std::vector<std::string>& args) {
+    Env e;
+    JNIEnv* env = e.get();
+    if (!env || env->PushLocalFrame(jint(args.size()) + 4) != 0) return;
+    std::string sig = "(";
+    for (size_t i = 0; i < args.size(); i++) sig += "[B";
+    sig += ")V";
+    jmethodID m = env->GetMethodID(env->GetObjectClass(e.activity()), name, sig.c_str());
+    if (m) {
+        std::vector<jvalue> values(args.size());
+        for (size_t i = 0; i < args.size(); i++) {
+            jbyteArray a = env->NewByteArray(jsize(args[i].size()));
+            if (a) env->SetByteArrayRegion(a, 0, jsize(args[i].size()), reinterpret_cast<const jbyte*>(args[i].data()));
+            values[i].l = a;
+        }
+        if (!env->ExceptionCheck()) env->CallVoidMethodA(e.activity(), m, values.data());
+    }
+    e.failed(name);
+    env->PopLocalFrame(nullptr);
+}
 
 std::string files_dir() {
     return g_app && g_app->activity && g_app->activity->internalDataPath ? g_app->activity->internalDataPath : "";
@@ -167,7 +188,7 @@ std::string post_open(const std::string& name, const std::string& bytes, const s
     }
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        g_opened.push_back({path, path == replaces ? std::string() : replaces});
+        g_opened.push_back({path, path == replaces ? std::string() : replaces, refresh});
     }
     LOGI("opened %s (%zu bytes)%s", path.c_str(), bytes.size(), replaces.empty() || path == replaces ? "" : ", replacing an older copy");
     wake();
@@ -268,7 +289,7 @@ std::optional<fs::path> open_file_dialog(void*, bool*) {
 
 std::optional<fs::path> open_font_dialog(void*) { return std::nullopt; }
 std::optional<fs::path> save_pdf_dialog(void*, const fs::path&) { return std::nullopt; }
-int run_and_capture(const std::vector<fs::path>&, std::string&) { return -1; }
+int run_and_capture(const std::vector<fs::path>&, std::string&, const std::function<void(std::string_view)>&) { return -1; }
 
 bool write_file_atomic(const fs::path& path, const std::string& bytes) {
     std::error_code ec;
@@ -310,3 +331,30 @@ bool system_prefers_dark() { return shell::prefers_dark(); }
 void set_dark_title_bar(void*, bool) {}
 
 }  // namespace platform
+
+// The pure part of the permission bookkeeping (tabs.h) for MainActivity.syncSources. Byte arrays are UTF-8, one item per
+// line; `known` lines are "copy<TAB>uri". The answer's lines are "f <copy>" (forget) and "r <uri>" (release).
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_thekaossphere_calligrus_MainActivity_nativeReleasePlan(
+    JNIEnv* env, jclass, jbyteArray known, jbyteArray candidates, jbyteArray held, jbyteArray live) {
+    const auto lines = [env](jbyteArray a) {
+        std::string s(a ? size_t(env->GetArrayLength(a)) : 0, '\0');
+        if (!s.empty()) env->GetByteArrayRegion(a, 0, jsize(s.size()), reinterpret_cast<jbyte*>(s.data()));
+        std::vector<std::string> out;
+        std::istringstream in(s);
+        for (std::string line; std::getline(in, line);)
+            if (!line.empty()) out.push_back(line);
+        return out;
+    };
+    std::vector<tabs::Source> sources;
+    for (const std::string& line : lines(known)) {
+        const size_t tab = line.find('\t');
+        if (tab != std::string::npos) sources.push_back({line.substr(0, tab), line.substr(tab + 1)});
+    }
+    const tabs::ReleasePlan plan = tabs::release_plan(sources, lines(candidates), lines(held), lines(live));
+    std::string answer;
+    for (const std::string& c : plan.forget) answer += "f " + c + "\n";
+    for (const std::string& u : plan.release) answer += "r " + u + "\n";
+    jbyteArray out = env->NewByteArray(jsize(answer.size()));
+    if (out) env->SetByteArrayRegion(out, 0, jsize(answer.size()), reinterpret_cast<const jbyte*>(answer.data()));
+    return out;
+}

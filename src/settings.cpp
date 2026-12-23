@@ -1,4 +1,7 @@
 #include "settings.h"
+#ifdef CALLIGRUS_ANDROID_APP
+#include "android/folder_pictures.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -323,6 +326,16 @@ ConfigWrites draw_settings(bool& open, Config& cfg, const ThemeSet& themes, cons
         checkbox("Remember window size and position", "remember_window", cfg.remember_window, writes);
 #endif
         checkbox("Code line numbers", "code.line_numbers", cfg.code_line_numbers, writes);
+#ifdef CALLIGRUS_ANDROID_APP
+        ImGui::Separator();
+        const int folders = folder_pictures::folder_count();  // granted for pictures (spec 35)
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("Folder access: %d folder%s", folders, folders == 1 ? "" : "s");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(folders == 0);
+        if (ImGui::Button("Forget all")) folder_pictures::forget_all();
+        ImGui::EndDisabled();
+#endif
 #ifndef CALLIGRUS_ANDROID_APP
         checkbox("Show the cursor marker in editor previews", "editor_marker", cfg.editor_marker, writes);
         ImGui::Separator();

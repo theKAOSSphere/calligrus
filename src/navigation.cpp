@@ -88,6 +88,10 @@ std::optional<Command> VimKeys::feed(const KeyInput& key, double now, bool vim_e
         if (p == 'g' && c == 'g') return done(Action::Top);
         if (p == 'g' && c == 't') return done(Action::NextTab, std::max(count_, 1));  // spec 34
         if (p == 'g' && c == 'T') return done(Action::PrevTab, std::max(count_, 1));
+        if (p == 'g' && c == '0') return done(Action::FirstTab);
+        if (p == 'g' && c == '$') return done(Action::LastTab);
+        if (p == '<' && c == '<') return done(Action::MoveTabLeft, std::max(count_, 1));
+        if (p == '>' && c == '>') return done(Action::MoveTabRight, std::max(count_, 1));
         if (p == ']' && c == ']') return done(Action::NextHeading, count);
         if (p == '[' && c == '[') return done(Action::PrevHeading, count);
         // Marks (spec 28): any letter names one.
@@ -126,11 +130,18 @@ std::optional<Command> VimKeys::feed(const KeyInput& key, double now, bool vim_e
         case '*': return done(Action::FindWordNext);
         case '#': return done(Action::FindWordPrev);
         case 't': return done(Action::ThemePicker);  // (after a pending `g` it was handled above: next tab)
+        case 'J': return done(Action::PrevTab, std::max(count_, 1));  // Vimium: the tab to the left / right
+        case 'K': return done(Action::NextTab, std::max(count_, 1));
+        case 'x': return done(Action::CloseTab);
+        case 'X': return done(Action::ReopenTab);
+        case '^': return done(Action::PreviousTab);
         case 'g':
         case '[':
         case ']':
         case 'm':
         case '\'':
+        case '<':
+        case '>':
             prefix_ = c;  // wait for the second key (the count stays)
             last_ = now;
             return std::nullopt;

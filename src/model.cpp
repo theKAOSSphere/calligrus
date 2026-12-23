@@ -1079,14 +1079,271 @@ std::string binary_message(const std::string& name, const std::string& kind) {
     return name + " is not a text file (looks like " + kind + "). Calligrus shows Markdown and Org files.";
 }
 
-std::string too_large_message(const std::string& name, uint64_t bytes, bool android) {
+namespace {
+
+bool is_ascii_space(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+}
+
+bool starts_with_ci(std::string_view s, size_t pos, std::string_view prefix) {
+    if (pos + prefix.size() > s.size()) return false;
+    for (size_t i = 0; i < prefix.size(); i++) {
+        if (std::tolower(static_cast<unsigned char>(s[pos + i])) !=
+            std::tolower(static_cast<unsigned char>(prefix[i])))
+            return false;
+    }
+    return true;
+}
+
+bool is_escaped(std::string_view s, size_t pos) {
+    size_t slashes = 0;
+    while (pos > 0 && s[pos - 1] == '\\') slashes++, pos--;
+    return (slashes & 1) != 0;
+}
+
+// Payload length after the first ',' in [uri_start, uri_end) if it starts with "data:" (case-insensitive).
+size_t data_uri_payload_bytes(std::string_view s, size_t uri_start, size_t uri_end) {
+    if (!starts_with_ci(s, uri_start, "data:")) return 0;
+    const size_t comma = s.find(',', uri_start + 5);
+    if (comma == std::string_view::npos || comma >= uri_end) return 0;
+    return uri_end - (comma + 1);
+}
+
+// Parse a link/image destination starting at `j` (after optional whitespace).
+// Returns payload bytes to exclude and advances `out_end` past the destination (and closing ')' when `require_paren`).
+size_t scan_data_destination(std::string_view src, size_t j, bool require_paren, size_t& out_end) {
+    const size_t n = src.size();
+    while (j < n && (src[j] == ' ' || src[j] == '\t')) j++;
+    if (j >= n) return 0;
+    bool angle = false;
+    if (src[j] == '<') {
+        angle = true;
+        j++;
+    }
+    const size_t uri_start = j;
+    if (!starts_with_ci(src, uri_start, "data:")) return 0;
+
+    size_t uri_end = j;
+    if (angle) {
+        while (uri_end < n && src[uri_end] != '>' && src[uri_end] != '\n' && src[uri_end] != '\r') uri_end++;
+        if (uri_end >= n || src[uri_end] != '>') return 0;  // unclosed <...>
+        j = uri_end + 1;
+    } else {
+        while (uri_end < n && !is_ascii_space(src[uri_end]) && (!require_paren || src[uri_end] != ')')) uri_end++;
+        j = uri_end;
+    }
+
+    if (require_paren) {
+        // Must have a closing ')' on the same inline link (allowing an optional title).
+        bool in_sq = false, in_dq = false;
+        int title_parens = 0;
+        while (j < n && src[j] != ')') {
+            const char c = src[j];
+            if (c == '\\' && j + 1 < n) {
+                j += 2;
+                continue;
+            }
+            if (!in_sq && !in_dq) {
+                if (c == '"') in_dq = true;
+                else if (c == '\'') in_sq = true;
+                else if (c == '(') title_parens++;
+                else if (c == ')' && title_parens > 0) title_parens--;
+            } else if (in_dq && c == '"') {
+                in_dq = false;
+            } else if (in_sq && c == '\'') {
+                in_sq = false;
+            }
+            j++;
+        }
+        if (j >= n || src[j] != ')') return 0;  // unclosed (...) -> rendered as literal text
+        out_end = j + 1;
+    } else {
+        out_end = j;
+    }
+    return data_uri_payload_bytes(src, uri_start, uri_end);
+}
+
+// Match an opening/closing fenced code line (``` or ~~~) after up to 3 spaces.
+bool match_fence(std::string_view src, size_t line_start, char& fence_ch, size_t& fence_len) {
+    const size_t n = src.size();
+    size_t i = line_start;
+    int spaces = 0;
+    while (i < n && src[i] == ' ' && spaces < 3) i++, spaces++;
+    if (i >= n || (src[i] != '`' && src[i] != '~')) return false;
+    const char ch = src[i];
+    size_t len = 0;
+    while (i < n && src[i] == ch) i++, len++;
+    if (len < 3) return false;
+    fence_ch = ch;
+    fence_len = len;
+    return true;
+}
+
+}  // namespace
+
+size_t count_text_bytes(std::string_view src) {
+    const size_t n = src.size();
+    size_t excluded = 0;
+    bool in_fence = false;
+    char fence_ch = 0;
+    size_t fence_len = 0;
+    bool at_line_start = true;
+
+    for (size_t i = 0; i < n;) {
+        if (at_line_start) {
+            at_line_start = false;
+            char fch = 0;
+            size_t flen = 0;
+            if (match_fence(src, i, fch, flen)) {
+                if (!in_fence) {
+                    in_fence = true;
+                    fence_ch = fch;
+                    fence_len = flen;
+                } else if (fch == fence_ch && flen >= fence_len) {
+                    // Closing fence must have only optional whitespace before EOL.
+                    size_t k = i;
+                    while (k < n && src[k] == ' ') k++;
+                    k += flen;
+                    while (k < n && (src[k] == ' ' || src[k] == '\t' || src[k] == '\r')) k++;
+                    if (k >= n || src[k] == '\n') in_fence = false;
+                }
+                while (i < n && src[i] != '\n') i++;
+                if (i < n) {
+                    i++;
+                    at_line_start = true;
+                }
+                continue;
+            }
+            if (!in_fence) {
+                // Check for a reference-style definition: `[label]: data:...` (after up to 3 spaces / optional '>').
+                size_t j = i;
+                while (j < n && (src[j] == ' ' || src[j] == '\t' || src[j] == '>')) j++;
+                if (j < n && src[j] == '[' && !is_escaped(src, j)) {
+                    size_t k = j + 1;
+                    while (k < n && src[k] != ']' && src[k] != '\n' && src[k] != '\r') {
+                        if (src[k] == '\\' && k + 1 < n) k++;
+                        k++;
+                    }
+                    if (k > j + 1 && k + 1 < n && src[k] == ']' && src[k + 1] == ':') {
+                        size_t d = k + 2;
+                        while (d < n && (src[d] == ' ' || src[d] == '\t')) d++;
+                        // CommonMark allows a single line break between `[label]:` and the destination.
+                        if (d < n && src[d] == '\r') d++;
+                        if (d < n && src[d] == '\n') d++;
+                        size_t end_pos = d;
+                        const size_t payload = scan_data_destination(src, d, false, end_pos);
+                        if (payload > 0) {
+                            excluded += payload;
+                            i = end_pos;
+                            if (i < n && src[i] == '\n') {
+                                i++;
+                                at_line_start = true;
+                            }
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        const char c = src[i];
+        if (c == '\n') {
+            at_line_start = true;
+            i++;
+            continue;
+        }
+        if (in_fence) {
+            i++;
+            continue;
+        }
+
+        // Inline image: `![alt](data:...)`
+        if (c == '!' && i + 1 < n && src[i + 1] == '[' && !is_escaped(src, i)) {
+            size_t k = i + 2;
+            int depth = 1;
+            while (k < n && depth > 0) {
+                if (src[k] == '\\' && k + 1 < n) {
+                    k += 2;
+                    continue;
+                }
+                if (src[k] == '[') depth++;
+                else if (src[k] == ']') depth--;
+                k++;
+            }
+            if (depth == 0 && k < n && src[k] == '(') {
+                size_t end_pos = k + 1;
+                const size_t payload = scan_data_destination(src, k + 1, true, end_pos);
+                if (payload > 0) {
+                    excluded += payload;
+                    i = end_pos;
+                    continue;
+                }
+            }
+        }
+
+        // HTML `<img ... src="data:...">` (also single-quoted or unquoted).
+        if (c == '<' && starts_with_ci(src, i, "<img") && i + 4 < n && is_ascii_space(src[i + 4])) {
+            size_t k = i + 4;
+            size_t img_excluded = 0;
+            bool closed = false;
+            while (k < n) {
+                while (k < n && is_ascii_space(src[k])) k++;
+                if (k >= n) break;
+                if (src[k] == '>') {
+                    closed = true;
+                    k++;
+                    break;
+                }
+                if (src[k] == '/' && k + 1 < n && src[k + 1] == '>') {
+                    closed = true;
+                    k += 2;
+                    break;
+                }
+                // Attribute name
+                const size_t name_start = k;
+                while (k < n && !is_ascii_space(src[k]) && src[k] != '=' && src[k] != '>' && src[k] != '/') k++;
+                const std::string_view attr = src.substr(name_start, k - name_start);
+                const bool is_src = (attr.size() == 3 && starts_with_ci(attr, 0, "src"));
+                while (k < n && is_ascii_space(src[k])) k++;
+                if (k >= n || src[k] != '=') continue;
+                k++;
+                while (k < n && is_ascii_space(src[k])) k++;
+                if (k >= n) break;
+                if (src[k] == '"' || src[k] == '\'') {
+                    const char quote = src[k++];
+                    const size_t val_start = k;
+                    while (k < n && src[k] != quote) k++;
+                    if (k >= n) break;  // unclosed quote -> malformed tag
+                    const size_t val_end = k++;
+                    if (is_src) img_excluded += data_uri_payload_bytes(src, val_start, val_end);
+                } else {
+                    const size_t val_start = k;
+                    while (k < n && !is_ascii_space(src[k]) && src[k] != '>') k++;
+                    if (is_src) img_excluded += data_uri_payload_bytes(src, val_start, k);
+                }
+            }
+            if (closed && img_excluded > 0) {
+                excluded += img_excluded;
+                i = k;
+                continue;
+            }
+        }
+
+        i++;
+    }
+
+    return excluded <= n ? n - excluded : 0;
+}
+
+std::string too_large_message(const std::string& name, uint64_t bytes, bool android, bool images_excluded) {
     auto mb = [](double b) {
         char buf[32];
         std::snprintf(buf, sizeof buf, "%.1f MB", b / 1e6);
         return std::string(buf);
     };
-    if (!android) return name + " is " + mb(double(bytes)) + " and may take a long time and a lot of memory to display.";
-    return name + " is too large to display: " + mb(double(bytes)) + ", the limit is " + mb(double(kMaxFileBytesAndroid)) + ".";
+    const std::string size = images_excluded ? (mb(double(bytes)) + " of text (excluding embedded images)") : mb(double(bytes));
+    if (!android) return name + (images_excluded ? " has " : " is ") + size + " and may take a long time and a lot of memory to display.";
+    return name + " is too large to display: " + size + ", the limit is " + mb(double(kMaxFileBytesAndroid)) + ".";
 }
 
 bool is_plain_text_path(std::string_view path) {

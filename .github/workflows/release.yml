@@ -301,7 +301,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # termux-packages is pinned so that a change there cannot break a build of this repository: bump it on purpose.
-      TERMUX_PACKAGES_REF: 8b37ac883f60b885dc8b91d3de226f013eea706b
+      TERMUX_PACKAGES_REF: 758920fd1542b5306e34cd73b24b4a8383288dd4
     steps:
       - uses: actions/checkout@v5
 

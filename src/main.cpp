@@ -35,6 +35,7 @@
 #ifdef CALLIGRUS_ANDROID_APP
 // Android: the window layer (src/android/window_android.h) declares the part of GLFW used here.
 #include <android/log.h>
+#include "android/folder_pictures.h"
 #include "android/shell.h"
 #include "android/window_android.h"
 #ifndef APIENTRY
@@ -66,6 +67,7 @@ static void* native_window(GLFWwindow*) { return nullptr; }
 
 #include "config.h"
 #include "editor.h"
+#include "editors_dir.h"
 #include "find.h"
 #include "font_index.h"
 #include "gl_caps.h"
@@ -90,6 +92,7 @@ static void* native_window(GLFWwindow*) { return nullptr; }
 #include "resources.h"
 #include "script.h"
 #include "session.h"
+#include "tabs.h"
 #include "userdir.h"
 #include "settings.h"
 #include "file_picker.h"
@@ -655,6 +658,7 @@ struct DocState {
     std::string menu_math;     // the formula under the mouse when the right-click menu opened ("" = none)
     std::string toast;         // a short note at the bottom of the view ("Copied $x^2$")...
     double toast_since = 0;    // ...and when it appeared
+    float toast_progress = -1; // < 0: no progress bar; 0..1: thin accent progress bar in the toast (PDF export)
     bool goto_press = false;   // a Ctrl+click in an editor preview is under way (spec 23): no selection, no link
     ImVec2 goto_from;          // ...where the button went down
     std::optional<ImVec2> goto_click;  // a finished Ctrl+click (screen coords), to be sent to the editor
@@ -746,7 +750,8 @@ struct DocState {
     }
 
     bool load(const fs::path& p) {
-        // A file over the limit is not even read: the note says so (laying it out would exhaust the memory; spec 3).
+        // A file over the limit is refused before parsing (laying text out would exhaust memory; spec 13).
+        // For Markdown files, embedded `data:` image URI payloads are excluded from the byte count.
         std::error_code size_ec;
         const uintmax_t size = fs::file_size(p, size_ec);
 #ifdef CALLIGRUS_ANDROID_APP
@@ -754,14 +759,18 @@ struct DocState {
 #else
         constexpr bool android = false;
 #endif
+        const std::string p_utf8 = to_utf8(p);
+        const bool is_plain = md::is_plain_text_path(p_utf8);
+        const bool org = md::is_org_path(p_utf8);
         if (p != open_anyway) open_anyway.clear();
-        if (!size_ec && size > md::max_file_bytes(android) && p != open_anyway) {
+
+        auto refuse_large = [&](uint64_t counted, bool images_excluded) {
             if (p != path) stale_copy = false;
             path = p;
             live = live_open = false;
             sync_line = 0, sync_pending = sync_reapply = false;
             binary = "too large";
-            note = md::too_large_message(to_utf8(p.filename()), size, android);
+            note = md::too_large_message(to_utf8(p.filename()), counted, android, images_excluded);
             large_soft = !android;
             set_doc(md::Document{});
             read_directives("", false);
@@ -769,14 +778,33 @@ struct DocState {
             mtime = fs::last_write_time(p, ec);
             error.clear();
             return true;
-        }
-        auto text = platform::read_file(p);
-        if (!text) {
-            error = "Could not read " + display_path(p);
-            return false;
+        };
+
+        std::optional<std::string> text;
+        if (!size_ec && size > md::max_file_bytes(android) && p != open_anyway) {
+            // Plain-text data (.csv/.tsv/.log) and Org (no `data:` image support) lay out every byte as text.
+            // On desktop, avoid reading truly huge files (>256 MB) just to pre-scan them; Android caps at 64 MB in Java.
+            constexpr uintmax_t kMaxPrescanBytes = 256ull * 1024 * 1024;
+            if (is_plain || org || size > kMaxPrescanBytes) return refuse_large(size, false);
+            text = platform::read_file(p);
+            if (!text) {
+                error = "Could not read " + display_path(p);
+                return false;
+            }
+            const size_t counted = md::count_text_bytes(*text);
+            if (counted > md::max_file_bytes(android)) return refuse_large(counted, counted < text->size());
+        } else {
+            text = platform::read_file(p);
+            if (!text) {
+                error = "Could not read " + display_path(p);
+                return false;
+            }
         }
         if (p != path) stale_copy = false;
         path = p;
+#ifdef CALLIGRUS_ANDROID_APP
+        cache.folder_doc = to_utf8(p);  // (spec 35: relative pictures come from a granted folder)
+#endif
         live = live_open = false;
         sync_line = 0, sync_pending = sync_reapply = false;
         const char* not_text = md::looks_binary(*text);
@@ -784,8 +812,7 @@ struct DocState {
         note.clear();
         large_soft = false;
         if (not_text) *text = "";  // nothing to show but the note
-        const bool org = md::is_org_path(to_utf8(p));
-        if (md::is_plain_text_path(to_utf8(p)) && !not_text) {  // data (.csv...): the lines as they are, in a code block
+        if (is_plain && !not_text) {  // data (.csv...): the lines as they are, in a code block
             set_doc(md::parse(md::plain_text_as_markdown(*text)));
             read_directives("", false);
         } else {
@@ -799,6 +826,9 @@ struct DocState {
     }
 
     void reload() {
+#ifdef CALLIGRUS_ANDROID_APP
+        if (!path.empty()) folder_pictures::forget_doc(to_utf8(path));  // (its folder's pictures are read again)
+#endif
         if (!path.empty()) load(path);
         else if (live) show_live(live_id, live_path, live_text);  // the last text the editor sent
     }
@@ -1062,6 +1092,20 @@ struct UiState {
     float tab_scroll = 0;        // the tab bar's horizontal scroll (px; spec 34)
     size_t tab_seen = SIZE_MAX;  // the active tab / the number of tabs the bar last showed: when they change, keep the active tab visible
     size_t tab_seen_count = 0;
+    // A tab being dragged along the bar (spec 34). `id` 0: none. Before `moving`, it is only a press.
+    struct TabDrag {
+        uint64_t id = 0;
+        float press_x = 0, grab = 0;  // where the press was; the pointer's distance from the tab's left edge
+        float left = 0;               // the dragged tab's left edge along the row (before scrolling)
+        bool moving = false;
+    } tab_drag;
+    // A tab row being dragged vertically in the Android phone tab panel (spec 35).
+    struct TabPanelDrag {
+        uint64_t id = 0;
+        float grab_y = 0;  // pointer's distance from the row's top edge
+        float top = 0;     // dragged row's top edge in list-content coordinates (scroll included)
+        bool moving = false;
+    } tab_panel_drag;
     size_t tab_count = 1;        // Android: the number the toolbar's tabs button shows (set every frame)
     bool tabs_request = false;   // Android: the tabs button was tapped: open the tab panel this frame
     bool tab_strip = false;      // Android: the window is wide (a tablet held sideways): the tab strip replaces the tabs button and the panel
@@ -1460,6 +1504,7 @@ struct TabLabel {
     std::string tip;   // the full path
     std::string full;  // the whole file name (the Android list; empty for the demo)
     bool is_demo = false;
+    uint64_t id = 0;   // the tab's own number (it stays with the tab when the order changes)
 };
 
 // What the bar asked for this frame: switch to a tab, close a tab (-1: nothing).
@@ -1467,6 +1512,8 @@ struct TabBarResult {
     int switch_to = -1;
     int close = -1;
     bool add = false;  // the touch strip's "+": the file picker, into a new tab (Android only)
+    int move_from = -1, move_to = -1;  // a dragged tab was dropped somewhere else
+    bool redraw = false;               // the row is scrolling under a dragged tab: more frames
 };
 
 // The row under the toolbar, drawn at `top` (screen y) and `row_h` tall: one egui-like selectable
@@ -1474,6 +1521,7 @@ struct TabBarResult {
 // under the pointer. A row wider than the window scrolls with the wheel, and keeps the active tab in view.
 // `touch` (Android, a wide window, spec 35): the same row for fingers: tabs `row_h - 2 * pad_y` tall, an "x" box of 48 dp on every tab,
 // a "+" box pinned at the right end, a tap (not a press) is a click, and the row scrolls sideways with a finger.
+// Dragging a tab sideways reorders (a mouse: past a small threshold; a finger: after a long press, see the window layer).
 static TabBarResult draw_tab_bar(const std::vector<TabLabel>& tabs, size_t active, UiState& ui, const Theme& theme, const Fonts& fonts, float top,
                                  float row_h, float pad_x, float pad_y, float scale, bool touch = false) {
     TabBarResult res;
@@ -1537,7 +1585,49 @@ static TabBarResult draw_tab_bar(const std::vector<TabLabel>& tabs, size_t activ
         }
     }
 #endif
-    if (ui.tab_seen != active || ui.tab_seen_count != tabs.size()) {  // another tab is active: show it whole
+    // --- dragging a tab ---
+    UiState::TabDrag& drag = ui.tab_drag;
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+#ifdef CALLIGRUS_ANDROID_APP
+    if (touch && !drag.id && android_shell::tab_drag_active() && ImGui::IsMousePosValid() && ImGui::IsMouseDown(0))
+        for (size_t i = 0; i < tabs.size(); i++) {  // a long press: the tab under the finger is picked up at once
+            const float x = view_x + x0[i] - ui.tab_scroll;
+            if (mouse.x >= x && mouse.x < x + w[i]) drag = {tabs[i].id, mouse.x, mouse.x - x, x0[i], true};
+        }
+#endif
+    size_t from = tabs.size();  // the dragged tab's index
+    for (size_t i = 0; i < tabs.size(); i++)
+        if (drag.id && tabs[i].id == drag.id) from = i;
+    if (from == tabs.size()) drag = {};  // (none, or it was closed meanwhile)
+    bool released = false;
+    size_t to = from;
+    std::vector<size_t> order;  // the tabs in the order shown
+    for (size_t i = 0; i < tabs.size(); i++) order.push_back(i);
+    std::vector<float> at = x0;  // where each tab is shown
+    if (drag.id) {
+        released = !ImGui::IsMouseDown(0);
+        const bool mouse_drags = !touch || ImGui::GetIO().MouseSource == ImGuiMouseSource_Mouse;  // (a finger drags only after a long press)
+        if (mouse_drags && !drag.moving && !released && ImGui::IsMousePosValid() && std::fabs(mouse.x - drag.press_x) > 6.0f * scale) drag.moving = true;
+        if (drag.moving) {
+            if (!released && ImGui::IsMousePosValid()) {
+                const float edge = 24.0f * scale, step = 600.0f * scale * std::min(ImGui::GetIO().DeltaTime, 0.05f);
+                if (max_scroll > 0 && (mouse.x < view_x + edge || mouse.x > view_x + view_w - edge)) {  // near an end of a long row: scroll it
+                    ui.tab_scroll = std::clamp(ui.tab_scroll + (mouse.x < view_x + edge ? -step : step), 0.0f, max_scroll);
+                    res.redraw = true;
+                }
+                drag.left = std::clamp(mouse.x - drag.grab - view_x + ui.tab_scroll, 0.0f, std::max(0.0f, total - w[from]));
+            }
+            to = tabs::drag_target(w, gap, from, drag.left);
+            tabs::move_item(order, from, to);
+            float x = 0;
+            for (size_t i : order) at[i] = x, x += w[i] + gap;
+            at[from] = drag.left;
+            order.erase(order.begin() + std::ptrdiff_t(to));
+            order.push_back(from);  // (drawn last: on top of the others)
+        }
+    }
+    const bool dragging = drag.id && drag.moving;
+    if (!dragging && (ui.tab_seen != active || ui.tab_seen_count != tabs.size())) {  // another tab is active: show it whole
         ui.tab_seen = active, ui.tab_seen_count = tabs.size();
         if (x0[active] < ui.tab_scroll) ui.tab_scroll = x0[active];
         if (x0[active] + w[active] > ui.tab_scroll + view_w) ui.tab_scroll = x0[active] + w[active] - view_w;
@@ -1546,10 +1636,12 @@ static TabBarResult draw_tab_bar(const std::vector<TabLabel>& tabs, size_t activ
 
     ImGui::PushClipRect(ImVec2(view_x, top), ImVec2(view_x + view_w, top + row_h), true);
     const float y = top + pad_y;
-    for (size_t i = 0; i < tabs.size(); i++) {
-        const float x = std::round(view_x + x0[i] - ui.tab_scroll);
+    for (size_t i : order) {
+        const float x = std::round(view_x + at[i] - ui.tab_scroll);
+        const bool lifted = dragging && i == from;
+        if (lifted) dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w[i], y + h), theme.ui.panel, style.FrameRounding);  // (hides what it passes over)
         ImGui::SetCursorScreenPos(ImVec2(x, y));
-        ImGui::PushID(int(i));
+        ImGui::PushID(int(tabs[i].id));
         if (touch) {  // the name's box and the "x" box are two targets, a tap on either clicks on release (a drag does not)
             const bool body_hit = ImGui::InvisibleButton("##tab", ImVec2(w[i] - xbox, h));
             const bool body_down = ImGui::IsItemActive();
@@ -1557,20 +1649,25 @@ static TabBarResult draw_tab_bar(const std::vector<TabLabel>& tabs, size_t activ
             const bool cross_hit = ImGui::InvisibleButton("##close", ImVec2(xbox, h));
             const bool cross_down = ImGui::IsItemActive();
             const bool is_active = i == active;
+            if (body_down && ImGui::GetIO().MouseSource == ImGuiMouseSource_Mouse && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+                drag = {tabs[i].id, mouse.x, mouse.x - x, at[i], false};  // (a real mouse on Android drags as on the desktop)
             if (is_active) dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w[i], y + h), theme.ui.selection, style.FrameRounding);
-            else if (body_down || cross_down) dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w[i], y + h), theme.ui.widget_hover, style.FrameRounding);
+            else if (body_down || cross_down || lifted) dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w[i], y + h), theme.ui.widget_hover, style.FrameRounding);
             draw_label(labels[i], ImVec2(x + text_pad, y + std::round((h - size) * 0.5f)), is_active ? theme.ui.selection_text : theme.ui.text);
             const float cx = x + w[i] - xbox * 0.5f, cy = y + h * 0.5f, r = 5.0f * scale, th = std::max(1.5f, 1.6f * scale);
             const ImU32 xc = cross_down ? theme.ui.text : (is_active ? theme.ui.selection_text : theme.weak);
             dl->AddLine(ImVec2(cx - r, cy - r), ImVec2(cx + r, cy + r), xc, th);
             dl->AddLine(ImVec2(cx - r, cy + r), ImVec2(cx + r, cy - r), xc, th);
-            if (cross_hit) res.close = int(i);
-            else if (body_hit) res.switch_to = int(i);
+            if (lifted) dl->AddRect(ImVec2(x, y), ImVec2(x + w[i], y + h), theme.ui.accent, style.FrameRounding, 0, std::max(1.0f, scale));
+            if (!dragging) {  // (the lift that ends a drag is no tap)
+                if (cross_hit) res.close = int(i);
+                else if (body_hit) res.switch_to = int(i);
+            }
             ImGui::PopID();
             continue;
         }
         ImGui::InvisibleButton("##tab", ImVec2(w[i], h));
-        const bool hovered = ImGui::IsItemHovered();
+        const bool hovered = dragging ? lifted : ImGui::IsItemHovered();  // (nothing else reacts while a tab is dragged)
         const bool is_active = i == active;
         const ImVec2 a(x, y), b(x + w[i], y + h);
         if (is_active || hovered) dl->AddRectFilled(a, b, is_active ? theme.ui.selection : theme.ui.widget_hover, style.FrameRounding);
@@ -1580,17 +1677,24 @@ static TabBarResult draw_tab_bar(const std::vector<TabLabel>& tabs, size_t activ
         const ImVec2 ca(b.x - style.FramePadding.x - cross_w - 2.0f * scale, y), cb(b.x - 1.0f * scale, y + h);
         bool on_cross = false;
         if (is_active || hovered) {
-            on_cross = hovered && ImGui::IsMouseHoveringRect(ca, cb);
+            on_cross = hovered && !dragging && ImGui::IsMouseHoveringRect(ca, cb);
             if (on_cross) dl->AddRectFilled(ca, cb, theme.ui.widget_hover, style.FrameRounding);
             draw_label(cross_label, ImVec2(ca.x + 2.0f * scale, y + style.FramePadding.y),
                        on_cross ? theme.ui.text : (is_active ? theme.ui.selection_text : theme.weak));
         }
-        if (hovered && tooltips_allowed() && !tabs[i].tip.empty()) ImGui::SetTooltip("%s", tabs[i].tip.c_str());
-        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) (on_cross ? res.close : res.switch_to) = int(i);
-        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) res.close = int(i);
+        if (hovered && !dragging && tooltips_allowed() && !tabs[i].tip.empty()) ImGui::SetTooltip("%s", tabs[i].tip.c_str());
+        if (hovered && !dragging && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            (on_cross ? res.close : res.switch_to) = int(i);
+            if (!on_cross) drag = {tabs[i].id, mouse.x, mouse.x - x, at[i], false};
+        }
+        if (hovered && !dragging && ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) res.close = int(i);
         ImGui::PopID();
     }
     ImGui::PopClipRect();
+    if (released) {
+        if (drag.moving && to != from) res.move_from = int(from), res.move_to = int(to);
+        drag = {};
+    }
     if (touch) {  // the "+" box, pinned at the right end
         const float px = std::round(area_x + area_w - pad_x - plus_w), py = top + pad_y;
         ImGui::SetCursorScreenPos(ImVec2(px, py));
@@ -1608,6 +1712,7 @@ static TabBarResult draw_tab_bar(const std::vector<TabLabel>& tabs, size_t activ
 struct TabListResult {
     int switch_to = -1;
     int close = -1;
+    int move_from = -1, move_to = -1;  // a long-press drag released: reorder the tab
     bool add = false;  // "New": the file picker, into a new tab
 };
 
@@ -1654,7 +1759,11 @@ static TabListResult draw_tab_panel(const std::vector<TabLabel>& tabs, size_t ac
                                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar(2);
     shell::set_back_wanted(open);  // (the Back key closes the panel while it is open: spec 35)
-    if (!open) return res;
+    if (!open) {
+        ui.tab_panel_drag = {};
+        android_shell::set_tab_panel(0, 0, 0, 0);
+        return res;
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));  // (rows touch: each has its own 52 dp)
     const ImVec2 wp = ImGui::GetWindowPos(), wsz = ImGui::GetWindowSize();
     const ImGuiIO& io = ImGui::GetIO();
@@ -1663,6 +1772,8 @@ static TabListResult draw_tab_panel(const std::vector<TabLabel>& tabs, size_t ac
     const bool tap_outside = ImGui::IsMouseReleased(ImGuiMouseButton_Left) && ImGui::GetFrameCount() != ui.tabs_opened_frame && io.MousePos.x > -1e5f &&
                              outside(io.MousePos) && outside(io.MouseClickedPos[0]);
     if (ui.tab_strip || tap_outside || shell::take_back()) {  // (a turn to a wide window: the strip takes over)
+        ui.tab_panel_drag = {};
+        android_shell::set_tab_panel(0, 0, 0, 0);
         ImGui::CloseCurrentPopup();
         ImGui::PopStyleVar();
         ImGui::EndPopup();
@@ -1696,18 +1807,72 @@ static TabListResult draw_tab_panel(const std::vector<TabLabel>& tabs, size_t ac
         ImGui::SetScrollY(std::clamp(float(active) * row_h - (list_h - row_h) * 0.5f, 0.0f, max_scroll));
     }
     ImDrawList* cdl = ImGui::GetWindowDrawList();
+    const ImVec2 list_pos = ImGui::GetWindowPos();
     const float w = ImGui::GetWindowWidth();
-    for (size_t i = 0; i < tabs.size(); i++) {
-        ImGui::PushID(int(i));
-        const ImVec2 o = ImGui::GetCursorScreenPos();
+    const float cur_list_h = ImGui::GetWindowHeight();
+    float scroll_y = ImGui::GetScrollY();
+    const float max_scroll = ImGui::GetScrollMaxY();
+    // Register only the tab-name area (not "New tab" and not the "x" boxes) for long-press row reordering.
+    android_shell::set_tab_panel(list_pos.x, list_pos.y, list_pos.x + w - x_w, list_pos.y + cur_list_h);
+
+    UiState::TabPanelDrag& drag = ui.tab_panel_drag;
+    const ImVec2 mouse = io.MousePos;
+    if (!drag.id && android_shell::panel_drag_active() && ImGui::IsMousePosValid() && ImGui::IsMouseDown(0) && !tabs.empty()) {
+        const int idx = std::clamp(int(std::floor((mouse.y - list_pos.y + scroll_y) / row_h)), 0, int(tabs.size()) - 1);
+        const float row_screen_y = list_pos.y + float(idx) * row_h - scroll_y;
+        drag = {tabs[size_t(idx)].id, mouse.y - row_screen_y, float(idx) * row_h, true};
+    }
+    size_t from = tabs.size();
+    for (size_t i = 0; i < tabs.size(); i++)
+        if (drag.id && tabs[i].id == drag.id) from = i;
+    if (from == tabs.size()) drag = {};
+
+    bool released = false;
+    size_t to = from;
+    std::vector<size_t> order;
+    order.reserve(tabs.size());
+    for (size_t i = 0; i < tabs.size(); i++) order.push_back(i);
+    std::vector<float> y_at(tabs.size());
+    for (size_t i = 0; i < tabs.size(); i++) y_at[i] = float(i) * row_h;
+
+    if (drag.id && drag.moving) {
+        released = !ImGui::IsMouseDown(0);
+        if (!released && ImGui::IsMousePosValid()) {
+            const float speed = tabs::auto_scroll_speed(mouse.y, list_pos.y, cur_list_h, max_scroll, 36.0f * scale, 480.0f * scale);
+            if (speed != 0.0f) {
+                scroll_y = std::clamp(scroll_y + speed * std::min(io.DeltaTime, 0.05f), 0.0f, max_scroll);
+                ImGui::SetScrollY(scroll_y);
+            }
+            const float max_top = std::max(0.0f, float(tabs.size() - 1) * row_h);
+            drag.top = std::clamp(mouse.y - drag.grab_y - list_pos.y + scroll_y, 0.0f, max_top);
+        }
+        to = tabs::vertical_drag_target(tabs.size(), row_h, from, drag.top);
+        tabs::move_item(order, from, to);
+        for (size_t pos_idx = 0; pos_idx < order.size(); pos_idx++) y_at[order[pos_idx]] = float(pos_idx) * row_h;
+        y_at[from] = drag.top;
+        // Draw the lifted row last so it floats above neighbours.
+        order.erase(std::find(order.begin(), order.end(), from));
+        order.push_back(from);
+    }
+    const bool dragging = drag.id && drag.moving;
+
+    // Reserve full scrollable height for the rows (each row is positioned explicitly below so neighbours slide smoothly).
+    const ImVec2 list_origin = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(w, float(tabs.size()) * row_h));
+    for (size_t i : order) {
+        ImGui::PushID(int(tabs[i].id));
+        const ImVec2 o(list_origin.x, std::round(list_origin.y + y_at[i]));
+        ImGui::SetCursorScreenPos(o);
         const bool is_active = i == active;
+        const bool lifted = dragging && i == from;
         const bool row_hit = ImGui::InvisibleButton("##row", ImVec2(w - x_w, row_h));
         const bool row_down = ImGui::IsItemActive();
-        ImGui::SameLine(0, 0);
+        ImGui::SetCursorScreenPos(ImVec2(o.x + w - x_w, o.y));
         const bool close_hit = ImGui::InvisibleButton("##close", ImVec2(x_w, row_h));
         const bool close_down = ImGui::IsItemActive();
+        if (lifted) cdl->AddRectFilled(o, ImVec2(o.x + w, o.y + row_h), theme.ui.panel, round_r);  // hide rows underneath
         if (is_active) cdl->AddRectFilled(o, ImVec2(o.x + w, o.y + row_h), theme.ui.selection, round_r);
-        else if (row_down || close_down) cdl->AddRectFilled(o, ImVec2(o.x + w, o.y + row_h), theme.ui.widget_hover, round_r);
+        else if (row_down || close_down || lifted) cdl->AddRectFilled(o, ImVec2(o.x + w, o.y + row_h), theme.ui.widget_hover, round_r);
         const ImU32 text_col = is_active ? theme.ui.selection_text : theme.ui.text;
         const float room = w - x_w - 2 * text_pad;
         auto name_w = [&](const std::string& t) { return text_width(fonts.regular, name_size, name_adv, t); };
@@ -1722,21 +1887,27 @@ static TabListResult draw_tab_panel(const std::vector<TabLabel>& tabs, size_t ac
             cdl->AddLine(ImVec2(cx - r, cy - r), ImVec2(cx + r, cy + r), xc, th);
             cdl->AddLine(ImVec2(cx - r, cy + r), ImVec2(cx + r, cy - r), xc, th);
         }
-        if (close_hit) {
-            res.close = int(i);
-            if (tabs.size() == 1) ImGui::CloseCurrentPopup();  // (the last tab goes: the panel has nothing to show)
-        } else if (row_hit) {
-            res.switch_to = int(i);
-            ImGui::CloseCurrentPopup();
+        if (lifted) cdl->AddRect(o, ImVec2(o.x + w, o.y + row_h), theme.ui.accent, round_r, 0, std::max(1.5f, scale * 1.5f));
+        if (!dragging) {  // (lifting or releasing a drag neither switches nor closes)
+            if (close_hit) {
+                res.close = int(i);
+                if (tabs.size() == 1) ImGui::CloseCurrentPopup();  // (the last tab goes: the panel has nothing to show)
+            } else if (row_hit) {
+                res.switch_to = int(i);
+                ImGui::CloseCurrentPopup();
+            }
         }
         ImGui::PopID();
     }
+    if (dragging && released) {
+        if (to != from) res.move_from = int(from), res.move_to = int(to);
+        drag = {};
+    }
     {  // where the list is: a thin bar at the right edge while it can scroll
-        const float max_scroll = ImGui::GetScrollMaxY();
         if (max_scroll > 0) {
             const ImVec2 cp = ImGui::GetWindowPos();
             const float h = ImGui::GetWindowHeight(), bar_h = std::max(std::round(28.0f * scale), h * h / (h + max_scroll));
-            const float y = cp.y + ImGui::GetScrollY() / max_scroll * (h - bar_h), bw = std::max(2.0f, std::round(3.0f * scale));
+            const float y = cp.y + scroll_y / max_scroll * (h - bar_h), bw = std::max(2.0f, std::round(3.0f * scale));
             cdl->AddRectFilled(ImVec2(cp.x + w - bw - 2.0f * scale, y), ImVec2(cp.x + w - 2.0f * scale, y + bar_h), ImGui::GetColorU32(ImGuiCol_TextDisabled), bw * 0.5f);
         }
     }
@@ -2175,6 +2346,7 @@ static void draw_toast(DocState& st, const Fonts& fonts, const Theme& theme, ImV
     const double left = 1.6 - (ImGui::GetTime() - st.toast_since);
     if (left <= 0) {
         st.toast.clear();
+        st.toast_progress = -1.0f;
         return;
     }
     const float scale = fonts.scale;
@@ -2182,16 +2354,67 @@ static void draw_toast(DocState& st, const Fonts& fonts, const Theme& theme, ImV
     float asc = 0, desc = 0;
     font_metrics(fonts, fonts.regular, 14.0f * scale, asc, desc);
     const float tw = text_width(fonts.regular, size, adv, st.toast);
-    const ImVec2 box(std::round(tw + 20 * scale), std::round(asc + desc + 12 * scale));
+    const bool has_bar = st.toast_progress >= 0.0f;
+    const float bar_h = has_bar ? std::max(2.0f, std::round(3.0f * scale)) : 0.0f;
+    const float bar_gap = has_bar ? std::round(6.0f * scale) : 0.0f;
+    const ImVec2 box(std::round(tw + 20 * scale), std::round(asc + desc + 12 * scale + bar_gap + bar_h));
     const ImVec2 a(std::round((view_min.x + view_max.x) / 2 - box.x / 2), std::round(view_max.y - (24 + 8) * scale - box.y));
     const ImVec2 b(a.x + box.x, a.y + box.y);
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     dl->AddRectFilled(a, b, theme.ui.panel, 6 * scale);
     dl->AddRect(ImVec2(a.x + 0.5f, a.y + 0.5f), ImVec2(b.x - 0.5f, b.y - 0.5f), theme.ui.border, 6 * scale);
     draw_text(dl, fonts.regular, size, adv, ImVec2(a.x + 10 * scale, a.y + 6 * scale), theme.ui.text, st.toast);
+    if (has_bar) {
+        const float frac = std::clamp(st.toast_progress, 0.0f, 1.0f);
+        const float x0 = a.x + 10 * scale, x1 = b.x - 10 * scale;
+        const float y0 = b.y - 6 * scale - bar_h, y1 = y0 + bar_h;
+        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), theme.ui.border, bar_h * 0.5f);
+        if (frac > 0.0f) dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + (x1 - x0) * frac, y1), theme.ui.accent, bar_h * 0.5f);
+    }
     // No `animate`: the idle loop wakes once when it is due to go (as for the scrollbar), and a
     // script's `shot` does not wait 1.6 s for it to disappear.
 }
+
+#ifdef CALLIGRUS_ANDROID_APP
+// The prompt for folder access (spec 35): a bar under the toolbar, its text wrapped to the room; a tap anywhere on it
+// opens the system's folder picker.
+static void draw_folder_prompt(ImDrawList* dl, const std::string& doc, const Fonts& fonts, const Theme& theme, float width,
+                               float pad_x, float scale) {
+    const float em = 13.0f * scale;
+    const float size = fonts.px(fonts.regular, em), adv = fonts.advance_scale(fonts.regular, em);
+    const float bw = std::round(80.0f * scale), bh = std::round(30.0f * scale), lh = std::round(18.0f * scale);
+    const float room = width - bw - 3 * pad_x;
+    const std::string text = "Pictures in this document are in its folder. Allow access to show them.";
+    std::vector<std::string> lines(1);
+    for (size_t from = 0; from < text.size();) {
+        size_t to = text.find(' ', from);
+        if (to == std::string::npos) to = text.size();
+        const std::string word = text.substr(from, to - from);
+        const std::string longer = lines.back().empty() ? word : lines.back() + " " + word;
+        if (!lines.back().empty() && text_width(fonts.regular, size, adv, longer) > room) lines.push_back(word);
+        else lines.back() = longer;
+        from = to + 1;
+    }
+    const float h = std::max(std::round(44.0f * scale), lh * float(lines.size()) + std::round(12.0f * scale));
+    const ImVec2 o = ImGui::GetCursorScreenPos();
+    if (ImGui::InvisibleButton("##folder", ImVec2(width, h))) folder_pictures::request_access(doc);
+    const bool active = ImGui::IsItemActive();
+    dl->AddRectFilled(o, ImVec2(o.x + width, o.y + h), theme.ui.panel);
+    dl->AddRectFilled(ImVec2(o.x, o.y + h - 1.0f), ImVec2(o.x + width, o.y + h), ImGui::GetColorU32(ImGuiCol_Separator));
+    float y = o.y + std::round((h - lh * float(lines.size())) * 0.5f);
+    for (const std::string& line : lines) {
+        draw_text(dl, fonts.regular, size, adv, ImVec2(o.x + pad_x, y + (lh - size) * 0.5f), theme.ui.weak, line);
+        y += lh;
+    }
+    const ImVec2 b(o.x + width - bw - pad_x, o.y + std::round((h - bh) * 0.5f));
+    dl->AddRectFilled(b, ImVec2(b.x + bw, b.y + bh), ImGui::GetColorU32(active ? ImGuiCol_ButtonActive : ImGuiCol_Button),
+                      ImGui::GetStyle().FrameRounding);
+    const float lw = text_width(fonts.regular, size, adv, "Allow");
+    draw_text(dl, fonts.regular, size, adv, ImVec2(std::round(b.x + (bw - lw) * 0.5f), b.y + std::round((bh - size) * 0.5f)),
+              ImGui::GetColorU32(ImGuiCol_Text), "Allow");
+    ImGui::SetCursorScreenPos(ImVec2(o.x, o.y + h));
+}
+#endif
 
 // The zoomed picture or diagram (spec 27, render.rs `paint_lightbox`), over the whole window: the
 // window dimmed (black at 80%), the picture as big as fits (nav::lightbox_size) on a card of the
@@ -2252,7 +2475,12 @@ static void draw_lightbox(DocState& st, const Fonts& fonts, const Theme& theme, 
     if (lb.zoom == 1) {
         const std::u8string u8(lb.zoom_src.begin(), lb.zoom_src.end());
         // (a picture inside the text, a data: URI, is named by its key: render.cpp's draw_images loaded it)
-        if ((img = datauri::is_key(lb.zoom_src) ? image_get_key(lb.zoom_src) : image_get(fs::path(u8)))) nat_w = img->w, nat_h = img->h;
+        img = datauri::is_key(lb.zoom_src) ? image_get_key(lb.zoom_src) :
+#ifdef CALLIGRUS_ANDROID_APP
+              lb.zoom_src.starts_with("folder-picture:") ? folder_pictures::by_key(lb.zoom_src) :
+#endif
+              image_get(fs::path(u8));
+        if (img) nat_w = img->w, nat_h = img->h;
     } else if ((nat_d = diagram_get(lb.zoom_src, 1.05f * scale))) {
         nat_w = nat_d->px_w / scale, nat_h = nat_d->px_h / scale;
         v.base_scale = 1.05f * scale;
@@ -2942,6 +3170,11 @@ struct SlideState {
 // (`st`, `find`, `slides`, `history`: many lambdas hold them by reference); the other tabs wait in
 // `tabs`, and switching swaps the two (see `swap_live` in main).
 struct Tab {
+    uint64_t id = next_id();  // stays with the tab's place when the live variables swap (spec 34: moving, `^`)
+    static uint64_t next_id() {
+        static uint64_t last = 0;
+        return ++last;
+    }
     DocState st;
     FindState find;
     SlideState slides;
@@ -3621,6 +3854,22 @@ static int run_registration(bool add) {
 #endif
 }
 
+#ifndef CALLIGRUS_ANDROID_APP
+// `calligrus --editors-dir`, no window: where the editor plugins are (editors_dir.h).
+static int run_editors_dir() {
+    fs::path exe = platform::exe_path();
+    std::error_code ec;
+    if (const fs::path real = fs::canonical(exe, ec); !ec) exe = real;  // through a symlink (Windows)
+    const auto dir = editors_dir::find(exe.parent_path(), [](const fs::path& p) {
+        std::error_code e;
+        return fs::is_directory(p, e);
+    });
+    if (dir) script_log(to_utf8(*dir));
+    else script_log("Error: no editor plugins folder next to calligrus or in share/calligrus", true);
+    return dir ? 0 : 1;
+}
+#endif
+
 // Frame pacing (spec 24), like the Rust port pacing.rs: with working vsync every swap
 // waits for the screen and this never sleeps. Where vsync is ignored (software GL
 // over RDP, Xvfb) a busy app drew 500+ frames a second, eating ~10 cores; so after
@@ -3659,6 +3908,7 @@ static const char* kHelp =
     "                                      (used by the Emacs and Neovim plugins)\n"
     "  calligrus --register, --unregister  add / remove \"Open with\" for .md and .org (Windows),\n"
     "                                      the app menu entry and icons (Linux)\n"
+    "  calligrus --editors-dir             print the folder of the editor plugins\n"
     "  calligrus --help, --version\n"
     "\n"
     "Export options:\n"
@@ -3686,6 +3936,9 @@ int main() {
     }
     if (auto a = platform::args(); !a.empty() && (a[0] == "--register" || a[0] == "--unregister"))
         return run_registration(a[0] == "--register");
+#ifndef CALLIGRUS_ANDROID_APP
+    if (auto a = platform::args(); !a.empty() && a[0] == "--editors-dir") return run_editors_dir();
+#endif
 
     // First start of this version: copy the files of the old (mdview) versions into ~/.config/calligrus.
     // Not with CALLIGRUS_CONFIG set (a test run or a deliberate override must not touch the real folders).
@@ -3717,7 +3970,8 @@ int main() {
     // each slide (`slide N`) and shoots it; a PDF keeps the shots in memory and is written at the end.
     std::optional<script::Export> exporting;
     std::vector<pdf::Page> export_pages;
-    size_t export_total = 0;  // slides to export
+    size_t export_total = 0;  // slides/pages to export
+    size_t export_slides_done = 0;  // slides finished so far (for --progress when writing PNG folders)
     {
         std::vector<std::string> args;
         for (const fs::path& a : platform::args()) args.push_back(to_utf8(a));
@@ -4118,6 +4372,8 @@ int main() {
         }
         return std::nullopt;
     };
+    tabs::ClosedStack closed_tabs;  // for `X` / Ctrl+Shift+T (this session only)
+    tabs::Previous previous_tab;    // for `^`
     // state.toml's `tabs` / `active_tab` (written with 2 or more tabs that have a file).
     auto sync_state_tabs = [&] {
         state.tabs.clear();
@@ -4272,7 +4528,9 @@ int main() {
         for_waiting([&](Tab& t) { remember_scroll_of(t.st, t.slides); });
         sync_state_tabs();
 #ifdef CALLIGRUS_ANDROID_APP  // (the app keeps the newest private copies only: the open tabs' count as new)
-        for (const std::string& t : state.tabs) {
+        std::vector<std::string> wanted = closed_tabs.paths();  // (a closed tab can be reopened)
+        wanted.insert(wanted.end(), state.tabs.begin(), state.tabs.end());
+        for (const std::string& t : wanted) {
             const fs::path dir = fs::path(std::u8string(t.begin(), t.end())).parent_path();
             std::error_code ec;
             if (dir.parent_path().filename() == "opened") fs::last_write_time(dir, fs::file_time_type::clock::now(), ec);
@@ -4328,6 +4586,7 @@ int main() {
     // Bring tab `i` to the front: the live variables swap with its (the stand-in goes to the one left).
     auto switch_tab = [&](size_t i) {
         if (i >= tabs.size() || i == active_tab) return;
+        previous_tab.switched(tabs[active_tab]->id, tabs[i]->id);
         remember_scroll();
         swap_live(*tabs[active_tab]);
         swap_live(*tabs[i]);
@@ -4340,19 +4599,37 @@ int main() {
         sync_state_tabs();
         save_state_guarded(state_file, state, conf.cfg.remember_window);
     };
+#ifdef CALLIGRUS_ANDROID_APP
+    // Java keeps the read permissions of the sources of the open tabs and of the closed tabs that can be reopened, and lets
+    // go of the rest of what closed tabs held (spec 35). `closing`: the copy of the tab just closed; `startup`: the closed
+    // stack of the last run is gone.
+    auto sync_sources = [&](const std::string& closing, bool startup) {
+        std::string open, closed;
+        for (size_t i = 0; i < tabs.size(); i++)
+            if (!tab_doc(i).path.empty()) open += to_utf8(tab_doc(i).path) + "\n";
+        for (const std::string& p : closed_tabs.paths()) closed += p + "\n";
+        shell::call_activity("syncSources", {startup ? "1" : "", closing, open, closed});
+    };
+    // The private copy at `path` is wanted: the retention of the copies counts its folder as new.
+    auto touch_copy = [](const std::string& path) {
+        const fs::path dir = fs::path(std::u8string(path.begin(), path.end())).parent_path();
+        std::error_code ec;
+        if (dir.parent_path().filename() == "opened") fs::last_write_time(dir, fs::file_time_type::clock::now(), ec);
+    };
+#endif
     auto new_tab = [&] {  // an empty tab, now the active one
         tabs.push_back(std::make_unique<Tab>());
         switch_tab(tabs.size() - 1);
     };
     auto close_tab = [&](size_t i) {
         if (g_editor || i >= tabs.size()) return;
-#ifdef CALLIGRUS_ANDROID_APP  // the closed tab's source need not stay readable (unless another tab shows the same one): spec 35
-        if (!tab_doc(i).path.empty()) {
-            std::string list = to_utf8(tab_doc(i).path) + "\n";
-            for (size_t k = 0; k < tabs.size(); k++)
-                if (k != i && !tab_doc(k).path.empty()) list += to_utf8(tab_doc(k).path) + "\n";
-            shell::release_source(list);
+        if (const DocState& d = tab_doc(i); !d.path.empty()) {  // (the built-in demo pushes nothing)
+            remember_scroll_of(d, i == active_tab ? slides : tabs[i]->slides);
+            closed_tabs.push({to_utf8(d.path), float(state.lookup(d.path).value_or(0)), i});
         }
+#ifdef CALLIGRUS_ANDROID_APP
+        const std::string closing = to_utf8(tab_doc(i).path);
+        touch_copy(closing);
 #endif
         if (tabs.size() == 1) {  // the last one: an empty window showing the demo, as without a file
             remember_scroll();
@@ -4370,7 +4647,9 @@ int main() {
             tabs.erase(tabs.begin() + std::ptrdiff_t(i));  // (the stand-in)
             const size_t j = std::min(i, tabs.size() - 1);
             swap_live(*tabs[j]);  // the closed tab's data now sits in tabs[j]...
-            *tabs[j] = Tab();     // ...and goes; the stand-in takes its place
+            const uint64_t id = tabs[j]->id;
+            *tabs[j] = Tab();  // ...and goes; the stand-in takes its place
+            tabs[j]->id = id;
             active_tab = j;
             st.restore_y = st.scroll_target;
             outline.clear();
@@ -4380,6 +4659,9 @@ int main() {
         extra_frames = std::max(extra_frames, 3);
         sync_state_tabs();
         save_state_guarded(state_file, state, conf.cfg.remember_window);
+#ifdef CALLIGRUS_ANDROID_APP
+        sync_sources(closing, false);
+#endif
     };
 #ifdef CALLIGRUS_ANDROID_APP
     // The document of tab `i` becomes the file `to` (the same document read again from its source), keeping the place in it.
@@ -4395,6 +4677,23 @@ int main() {
         save_state_guarded(state_file, state, conf.cfg.remember_window);
     };
 #endif
+    // Put tab `from` at `to` (a drag, or the keys). The same document stays active.
+    auto move_tab = [&](size_t from, size_t to) {
+        if (g_editor || from >= tabs.size() || to >= tabs.size() || from == to) return;
+        tabs::move_item(tabs, from, to);  // (the live variables' stand-in moves with its place)
+        active_tab = tabs::moved_index(active_tab, from, to);
+        extra_frames = std::max(extra_frames, 3);
+        sync_state_tabs();
+        save_state_guarded(state_file, state, conf.cfg.remember_window);
+    };
+    // The current tab `n` places right (+) or left (-), stopping at the ends.
+    auto shift_tab = [&](int n) { move_tab(active_tab, tabs::shifted(active_tab, n, tabs.size())); };
+    // `^`: back to the previously active tab, unless it was closed.
+    auto last_active_tab = [&] {
+        std::vector<uint64_t> ids;
+        for (const auto& t : tabs) ids.push_back(t->id);
+        if (const auto i = previous_tab.find(ids, active_tab); i && !g_editor) switch_tab(*i);
+    };
     // Next / previous tab, `n` steps, wrapping.
     auto step_tab = [&](int n) {
         const int count = int(tabs.size());
@@ -4425,6 +4724,38 @@ int main() {
             }
         }
         navigate(p, anchor, true, std::nullopt);
+    };
+    // Open the most recently closed tab again, where it was (or at the end). A file that is gone is passed over.
+    auto reopen_newest = [&] {
+        while (const auto c = closed_tabs.pop()) {
+            const fs::path p(std::u8string(c->path.begin(), c->path.end()));
+            std::error_code ec;
+            if (!fs::is_regular_file(p, ec)) continue;
+            if (const auto open = find_tab(p)) return switch_tab(*open);  // (already open again)
+            const size_t before = active_tab;
+            const uint64_t prev = previous_tab.id();
+            const bool demo_only = tabs.size() == 1 && st.path.empty();  // (the demo tab gives way, as for Open)
+            if (!demo_only) new_tab();
+            navigate(p, "", false, c->scroll);
+            if (st.path.empty()) {  // it could not be read: back to where we were
+                if (!demo_only) close_tab(active_tab), switch_tab(before);
+                previous_tab.set(prev);
+                return;
+            }
+            move_tab(active_tab, std::min(c->index, tabs.size() - 1));
+#ifdef CALLIGRUS_ANDROID_APP  // the copy shows now; Java reads the source again if it may (spec 35)
+            sync_sources("", false);  // (first: the copy is a tab's again, not the closed stack's)
+            shell::refresh_sources(c->path + "\n");
+#endif
+            return;
+        }
+    };
+    auto reopen_tab = [&] {
+        if (g_editor) return;
+        reopen_newest();
+#ifdef CALLIGRUS_ANDROID_APP
+        sync_sources("", false);  // (entries left the stack)
+#endif
     };
     // Start-up (spec 34): the other files of the command line, or the tabs of the last run, in tabs of their own.
     std::string skipped_crashed;  // a restored tab the crash-loop guard left out (its file name)
@@ -4461,9 +4792,11 @@ int main() {
         }
         if (restore_tabs) state.recent = recent;
         switch_tab(first_tab);
+        previous_tab.set(0);  // (the tabs opened on the way were never looked at: `^` has nowhere to go yet)
         if (!skipped_crashed.empty())
             st.error = skipped_crashed + " was not reopened because it crashed the app last time";  // (the error row: stays until dismissed)
 #ifdef CALLIGRUS_ANDROID_APP  // the restored copies are as they were; Java re-reads the originals it may still read (spec 35)
+        sync_sources("", true);  // (what was held only for the last run's closed tabs goes)
         if (restore_tabs) {
             std::string list;
             for (size_t i = 0; i < tabs.size(); i++)
@@ -4763,6 +5096,8 @@ int main() {
         std::atomic<bool> done{false};
         int code = 0;        // the child's exit code (-1: it could not be started)
         std::string output;  // what it printed
+        std::mutex mu;
+        std::optional<script::ExportProgress> progress;
     };
     std::shared_ptr<ExportJob> export_job;
     bool export_wait = false;  // a script's `export` waits for the job
@@ -4799,14 +5134,31 @@ int main() {
                 if (g_glfw_alive) glfwPostEmptyEvent();
                 return;
             }
-            std::vector<fs::path> argv = {platform::exe_path(), fs::path("--export"), job->out, doc};
+            std::vector<fs::path> argv = {platform::exe_path(), fs::path("--export"), job->out, doc, fs::path("--progress")};
             if (!base_dir_arg.empty()) argv.push_back(fs::path("--base-dir")), argv.push_back(base_dir_arg);
             if (job->pages) {
                 argv.push_back(fs::path("--pages")), argv.push_back(fs::path("--body-size")), argv.push_back(fs::path(body_pt));
                 if (!theme_arg.empty()) argv.push_back(fs::path("--theme")), argv.push_back(fs::path(theme_arg));
                 argv.push_back(fs::path("--paper")), argv.push_back(fs::path(paper_arg));
             }
-            job->code = platform::run_and_capture(argv, text);
+            std::string line_buf;
+            auto on_chunk = [&](std::string_view chunk) {
+                line_buf.append(chunk.data(), chunk.size());
+                for (;;) {
+                    const size_t nl = line_buf.find('\n');
+                    if (nl == std::string::npos) break;
+                    const std::string line = line_buf.substr(0, nl);
+                    line_buf.erase(0, nl + 1);
+                    if (auto p = script::parse_export_progress(line)) {
+                        {
+                            std::lock_guard<std::mutex> lock(job->mu);
+                            script::merge_export_progress(job->progress, *p);
+                        }
+                        if (g_glfw_alive) glfwPostEmptyEvent();
+                    }
+                }
+            };
+            job->code = platform::run_and_capture(argv, text, on_chunk);
             if (!temp.empty()) {
                 std::error_code rm;
                 fs::remove(temp, rm);  // success or failure
@@ -4817,15 +5169,22 @@ int main() {
         }).detach();
         export_job = std::move(job);
     };
-    // While it runs, the toast says so; when it has finished, what came of it (as main.rs).
+    // While it runs, the toast says so (with live progress when known); when it has finished, what came of it (as main.rs).
     auto poll_export = [&] {
         if (!export_job) return;
         const std::string name = to_utf8(export_job->out.filename());
         if (!export_job->done) {
-            st.toast = "Exporting to " + name + "\xE2\x80\xA6";  // "…"
+            std::optional<script::ExportProgress> prog;
+            {
+                std::lock_guard<std::mutex> lock(export_job->mu);
+                prog = export_job->progress;
+            }
+            st.toast = script::export_progress_toast(name, export_job->pages, prog);
+            st.toast_progress = (prog && prog->total > 0) ? float(prog->done) / float(prog->total) : -1.0f;
         } else {
             size_t n = 0;
             std::string err;
+            st.toast_progress = -1.0f;
             if (export_job->code == -1) st.toast = "Export failed: cannot start the export";
             else if (script::export_outcome(export_job->output, n, err))
                 st.toast = "Exported " + std::to_string(n) + (export_job->pages ? (n == 1 ? " page" : " pages") : (n == 1 ? " slide" : " slides")) + " to " + name;
@@ -4937,6 +5296,8 @@ int main() {
                 export_pages.back().predictor = text_capture::enabled();
                 text_capture::fill(export_pages.back());
                 export_total = export_pages.size();
+                if (exporting && exporting->progress)
+                    script_log("progress " + std::to_string(export_pages.size()) + "/" + std::to_string(pg.ends.size()));
                 if (pg.page + 1 < pg.ends.size()) pg.page++, script_next--;
                 break;
             }
@@ -4951,6 +5312,8 @@ int main() {
                     export_pages.push_back({w, h, pdf::rgb_from_gl_rgba(px, w, h)});
                     export_pages.back().predictor = text_capture::enabled();
                     text_capture::fill(export_pages.back());
+                    if (exporting && exporting->progress)
+                        script_log("progress " + std::to_string(export_pages.size()) + "/" + std::to_string(export_total));
                     return true;
                 }
                 const fs::path file = (script_out.empty() ? script_dir : script_out) / fs::path(std::u8string(c.text.begin(), c.text.end()));
@@ -4967,6 +5330,8 @@ int main() {
                 stbi_write_png_to_func([](void* ctx, void* data, int n) { static_cast<std::ofstream*>(ctx)->write(static_cast<const char*>(data), n); },
                                        &out, w, h, 4, px.data(), w * 4);
                 out.close();
+                if (exporting && exporting->progress)
+                    script_log("progress " + std::to_string(++export_slides_done) + "/" + std::to_string(export_total));
                 if (!exporting) script_log("shot " + c.text + " " + std::to_string(w) + "x" + std::to_string(h));
                 return true;
             }
@@ -5178,14 +5543,30 @@ int main() {
 #ifdef CALLIGRUS_ANDROID_APP
         // A document that Java re-read from its original (spec 35): it takes the place of the tab that shows the old copy.
         while (auto r = android_shell::take_replacement()) {
-            const fs::path from(std::u8string(r->first.begin(), r->first.end())), to(std::u8string(r->second.begin(), r->second.end()));
+            const fs::path from(std::u8string(r->replaces.begin(), r->replaces.end())), to(std::u8string(r->path.begin(), r->path.end()));
             if (const auto at = find_tab(from)) replace_tab_doc(*at, to);
-            else open_file(to, "", true);
+            else if (!r->refresh) open_file(to, "", true);  // (a re-read of a tab closed meanwhile opens nothing)
         }
         // Java could not read the original of a restored tab again (the tab says its copy may be old), or the user picked it again.
         while (auto ev = shell::take_source_state()) {
             const fs::path p(std::u8string(ev->path.begin(), ev->path.end()));
             if (const auto at = find_tab(p)) (*at == active_tab ? st : tabs[*at]->st).stale_copy = ev->stale;
+            extra_frames = std::max(extra_frames, 3);
+        }
+        // Pictures from a granted folder arrived, or the folders changed (spec 35): measure again, keeping the block at the
+        // top of the view where it is, and watch the new pictures with the crash-loop guard.
+        if (folder_pictures::apply()) {
+            const float doc_y = st.scroll_cur - top_pad(fonts.scale);
+            const auto& tops = st.cache.top;
+            if (!st.zoom_anchor && st.restore_y < 0 && st.scroll_cur >= 1.0f && !tops.empty() && tops.size() == st.cache.height.size()) {
+                size_t i = size_t(std::upper_bound(tops.begin(), tops.end(), doc_y) - tops.begin());
+                i = i > 0 ? i - 1 : 0;
+                const float h = st.cache.height[i];
+                st.zoom_anchor = {i, std::isnan(h) || h <= 0 ? 0.0f : std::clamp((doc_y - tops[i]) / h, 0.0f, 1.0f)};
+            }
+            st.cache.key = 0;
+            for_waiting([](Tab& t) { t.st.cache.key = 0; });
+            guard_doc.clear();
             extra_frames = std::max(extra_frames, 3);
         }
 #endif
@@ -5435,6 +5816,9 @@ int main() {
             if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Tab) || ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_PageDown)) step_tab(1);
             if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Tab) || ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_PageUp)) step_tab(-1);
             if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_W)) close_tab(active_tab);
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_PageDown)) shift_tab(1);
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_PageUp)) shift_tab(-1);
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_T) && !popup_open) reopen_tab();
             for (int n = 1; n <= 9; n++)  // Ctrl+1..8: that tab, Ctrl+9: the last one
                 if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey(ImGuiKey_0 + n)))
                     switch_tab(n == 9 ? tabs.size() - 1 : size_t(n - 1));  // (no such tab: nothing)
@@ -5591,6 +5975,13 @@ int main() {
                 case Action::NextTab: step_tab(cmd.count); break;
                 case Action::ThemePicker: if (!slides.on && !pg.on) ui.theme_picker.open_request = true; break;
                 case Action::PrevTab: step_tab(-cmd.count); break;
+                case Action::MoveTabLeft: shift_tab(-cmd.count); break;
+                case Action::MoveTabRight: shift_tab(cmd.count); break;
+                case Action::CloseTab: close_tab(active_tab); break;
+                case Action::ReopenTab: reopen_tab(); break;
+                case Action::FirstTab: switch_tab(0); break;
+                case Action::LastTab: switch_tab(tabs.size() - 1); break;
+                case Action::PreviousTab: last_active_tab(); break;
                 case Action::HistoryBack: go_history(true, cmd.count); break;
                 case Action::HistoryForward: go_history(false, cmd.count); break;
                 case Action::SetMark: set_mark(char(cmd.mark)); break;
@@ -5805,6 +6196,7 @@ int main() {
                 const fs::path& p = tab_doc(i).path;
                 labels.push_back(p.empty() ? TabLabel{"demo", "the built-in demo", "Built-in demo", true}
                                            : TabLabel{tab_name(to_utf8(p.filename())), display_path(p), to_utf8(p.filename()), false});
+                labels.back().id = tabs[i]->id;
             }
             return labels;
         };
@@ -5818,6 +6210,7 @@ int main() {
         const float tab_h = show_tabs ? bar_h : 0.0f;
 #endif
         TabBarResult tab_click;
+        if (!show_tabs) ui.tab_drag = {};  // (a drag ends when the bar goes)
 #ifdef CALLIGRUS_ANDROID_APP
         if (!show_tabs) android_shell::set_tab_strip(0, 0, 0, 0);
 #endif
@@ -5829,6 +6222,7 @@ int main() {
 #else
             tab_click = draw_tab_bar(labels, active_tab, ui, theme, fonts, work_pos.y + bar_h, tab_h, pad_x, pad_y, scale);
 #endif
+            if (tab_click.redraw) extra_frames = std::max(extra_frames, 2);
             const float tab_line_y = std::round(work_pos.y + bar_h + tab_h) - 1.0f;
             frame_dl->AddRectFilled(ImVec2(work_pos.x, tab_line_y), ImVec2(work_pos.x + work_size.x, tab_line_y + 1.0f), sep);
         }
@@ -5861,6 +6255,9 @@ int main() {
             }
             ImGui::SetCursorScreenPos(ImVec2(o.x, o.y + h));
         }
+        // Relative pictures that no granted folder covers (spec 35): a bar that asks for the document's folder.
+        if (!bare && !st.path.empty() && folder_pictures::needs_access(to_utf8(st.path)))
+            draw_folder_prompt(frame_dl, to_utf8(st.path), fonts, theme, work_size.x, pad_x, scale);
 #endif
         // Optional error row (like the Rust version's error panel).
         if (!st.error.empty()) {
@@ -5972,6 +6369,7 @@ int main() {
         // The tab bar's clicks (applied now, not mid-frame: they change what the frame is drawing).
         if (tab_click.close >= 0) close_tab(size_t(tab_click.close));
         else if (tab_click.switch_to >= 0) switch_tab(size_t(tab_click.switch_to));
+        else if (tab_click.move_from >= 0) move_tab(size_t(tab_click.move_from), size_t(tab_click.move_to));
         if (ui.clear_recent) {
             ui.clear_recent = false;
             state.recent.clear();
@@ -6008,6 +6406,7 @@ int main() {
             const TabListResult tl = draw_tab_panel(tab_labels(), active_tab, ui, theme, fonts, work_pos, work_size, scale);
             if (tl.close >= 0) close_tab(size_t(tl.close));
             else if (tl.switch_to >= 0) switch_tab(size_t(tl.switch_to));
+            else if (tl.move_from >= 0) move_tab(size_t(tl.move_from), size_t(tl.move_to));
             if (tl.add) platform::open_file_dialog(native_window(window));  // (the answer arrives as a document: a new tab)
         }
 #endif
@@ -6076,6 +6475,7 @@ int main() {
             android_idle = !st.animating && !autoscroll.active() && st.restore_y < 0 && st.pending_anchor.empty() && st.scroll_to < 0 && !st.sync_pending &&
                            !st.sync_reapply && fonts_ready && !(conf.cfg.system_fallback && (sys_check || !sys_missing.empty())) && !st.zoom_anchor;
             android_shell::count_frame();
+            folder_pictures::flush();  // (the pictures this frame found missing: spec 35)
 #endif
             if (!first_frame_logged && fonts_ready) {
                 first_frame_logged = true;

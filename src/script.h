@@ -56,6 +56,7 @@ struct Export {
     std::string base_dir;            // `--base-dir DIR` ("" = the folder of FILE): where relative pictures and links resolve from
     float scale = 1.5f;              // ...and its pixels per point
     bool raster = false;             // `--raster` (spec 33): the old PDF, one picture per page (default: real text over a picture without text)
+    bool progress = false;           // `--progress`: emit `progress D/T` lines as pages/slides finish (used by the app's toast bar)
 };
 // The export command line in `args` (without the program name): nullopt if there is no `--export`;
 // `error` is set (and nullopt returned) if it is incomplete or a value is bad.
@@ -74,5 +75,18 @@ std::filesystem::path editor_temp_file(bool org);
 // What an export child process (`--export`, started by the app's "PDF" button) printed: true and
 // the number of slides it wrote, or false and its error message (spec 27; as script.rs).
 bool export_outcome(const std::string& output, size_t& slides, std::string& error);
+
+// Live progress emitted by an export child when `--progress` is passed (`progress D/T`).
+struct ExportProgress {
+    size_t done = 0;
+    size_t total = 0;
+};
+// Parse one line of the form "progress D/T" (trimmed, digits only, T > 0, D <= T).
+std::optional<ExportProgress> parse_export_progress(std::string_view line);
+// Monotonic update: ignores out-of-order lower `done` for the same total; accepts a new valid total.
+void merge_export_progress(std::optional<ExportProgress>& cur, const ExportProgress& next);
+// Toast text while an export runs: "Exporting to NAME…" before the first progress line, or
+// "Exporting to NAME… D of T pages" / "slides" once progress is known.
+std::string export_progress_toast(const std::string& name, bool pages, const std::optional<ExportProgress>& progress);
 
 }  // namespace script

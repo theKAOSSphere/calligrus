@@ -112,7 +112,8 @@ static std::wstring quote_arg(const std::wstring& a) {
     return q + L"\"";
 }
 
-int run_and_capture(const std::vector<std::filesystem::path>& argv, std::string& out) {
+int run_and_capture(const std::vector<std::filesystem::path>& argv, std::string& out,
+                    const std::function<void(std::string_view)>& on_chunk) {
     std::wstring cmd;
     for (const std::filesystem::path& a : argv) cmd += (cmd.empty() ? L"" : L" ") + quote_arg(a.wstring());
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
@@ -135,7 +136,10 @@ int run_and_capture(const std::vector<std::filesystem::path>& argv, std::string&
     }
     char buf[4096];
     DWORD n = 0;
-    while (ReadFile(rd, buf, sizeof buf, &n, nullptr) && n > 0) out.append(buf, n);
+    while (ReadFile(rd, buf, sizeof buf, &n, nullptr) && n > 0) {
+        out.append(buf, n);
+        if (on_chunk) on_chunk(std::string_view(buf, n));
+    }
     CloseHandle(rd);
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 0;

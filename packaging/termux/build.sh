@@ -45,7 +45,7 @@ termux_step_make() {
 	cmake --build . --target calligrus calligrus-tex -j "$TERMUX_PKG_MAKE_PROCESSES"
 }
 
-# The program, its desktop entry and the icons (the "calligrus" install component, see CMakeLists.txt).
+# The program, its desktop entry, the icons and the editor plugins (the "calligrus" install component, see CMakeLists.txt).
 # The program goes to libexec; bin/calligrus is the launcher (packaging/termux/calligrus-wrapper.sh), which starts the
 # virgl server when virglrenderer-android is installed and then runs the program with CALLIGRUS_LAUNCHER set.
 # bin/calligrus-tex (the TeX renderer, see CMakeLists.txt) is installed as is: it needs no launcher and nothing here moves it.

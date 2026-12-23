@@ -77,6 +77,11 @@ enum class Action {
     FindWordNext, FindWordPrev,  // * #: find the selected text, or the word under the mouse
     NextTab, PrevTab,            // g t, g T (spec 34): count = how many tabs to move (wrapping)
     ThemePicker,                 // t (not in slides mode, where it is the clock): open the toolbar's theme picker (spec 6)
+    // Vimium's tab keys (spec 34). J / K are PrevTab / NextTab above.
+    MoveTabLeft, MoveTabRight,   // < <, > >: count = how many places (no wrap)
+    CloseTab, ReopenTab,         // x, X
+    FirstTab, LastTab,           // g 0, g $
+    PreviousTab,                 // ^: the previously active tab
 };
 
 struct Command {
@@ -114,7 +119,7 @@ public:
 
 private:
     int count_ = 0;        // 0 = no count typed
-    char32_t prefix_ = 0;  // 'g', '[', ']', 'm' or '\'' waiting for its second key
+    char32_t prefix_ = 0;  // 'g', '[', ']', '<', '>', 'm' or '\'' waiting for its second key
     double last_ = 0;      // time of the last pending key
 };
 

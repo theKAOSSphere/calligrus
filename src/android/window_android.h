@@ -16,6 +16,8 @@
 #include <GLES3/gl3.h>
 #include <imgui.h>
 
+#include "shell.h"
+
 struct GLFWwindow;
 struct GLFWmonitor;
 struct GLFWvidmode {
@@ -141,6 +143,13 @@ void set_hscroll_blocks(const std::vector<HScrollBlock>& blocks);
 // `h_key == tab_strip_key()` then, with `h_dx` as for a block; the finger's tap still clicks a tab.
 void set_tab_strip(float x0, float y0, float x1, float y1);
 const void* tab_strip_key();
+// A finger that rested 400 ms on the strip (a long press) now drags a tab: it arrives as a held mouse button from where
+// it went down until it lifts, and the strip does not scroll. True from the long press until the lift.
+bool tab_drag_active();
+// The phone tab panel's draggable row area (excludes "New tab" and close boxes). A finger resting 400 ms inside
+// this rectangle becomes a held mouse button until it lifts, allowing vertical reordering without scrolling the list.
+void set_tab_panel(float x0, float y0, float x1, float y1);
+bool panel_drag_active();
 // The fling of a sideways scroll ran into an end of its block.
 void doc_touch_hit_end_h();
 // The fling ran into an end of the document.
@@ -171,7 +180,7 @@ void set_light_bars(bool light);
 // the window going away): write whatever is pending (config, state file).
 void set_background_hook(std::function<void()> hook);
 // A document read again from its source while a tab shows its older copy: (old path, new path), UTF-8. Main thread.
-std::optional<std::pair<std::string, std::string>> take_replacement();
+std::optional<shell::Opened> take_replacement();
 // Dev switch (file `power_legacy` in the app home): the loop as before pass 5 (16 ms polls, a frame every 0.5 s).
 bool legacy_power();
 // True once after a wait that ended for input, a job, a document or a window event (false: only its timer ran out).

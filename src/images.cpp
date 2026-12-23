@@ -38,15 +38,23 @@ struct Pixels {
 
 // `max_pixels` > 0: a picture whose header says it has more pixels is refused before anything is allocated (pictures that come
 // from text, `data:` URIs, are not trusted to be sane).
-std::optional<Pixels> decode(const std::string& bytes, size_t max_pixels = 0) {
+std::optional<Pixels> decode(const std::string& bytes, size_t max_pixels = 0, size_t* out_header_pixels = nullptr) {
     const auto* data = reinterpret_cast<const unsigned char*>(bytes.data());
     const int size = static_cast<int>(bytes.size());
     Pixels p;
     // WebP files start with "RIFF....WEBP".
     if (bytes.size() > 12 && bytes.compare(0, 4, "RIFF") == 0 && bytes.compare(8, 4, "WEBP") == 0) {
-        if (max_pixels > 0) {
+        if (max_pixels > 0 || out_header_pixels) {
             int w = 0, h = 0;
-            if (!WebPGetInfo(data, bytes.size(), &w, &h) || size_t(w) * size_t(h) > max_pixels) return std::nullopt;
+            if (!WebPGetInfo(data, bytes.size(), &w, &h) || w <= 0 || h <= 0) return std::nullopt;
+            if (max_pixels > 0 && size_t(w) > max_pixels / size_t(h)) {
+                if (out_header_pixels) {
+                    const size_t lim = size_t(-1);
+                    *out_header_pixels = size_t(w) > lim / size_t(h) ? lim : size_t(w) * size_t(h);
+                }
+                return std::nullopt;
+            }
+            if (out_header_pixels) *out_header_pixels = size_t(w) * size_t(h);
         }
         unsigned char* out = WebPDecodeRGBA(data, bytes.size(), &p.w, &p.h);
         if (!out) return std::nullopt;
@@ -55,9 +63,17 @@ std::optional<Pixels> decode(const std::string& bytes, size_t max_pixels = 0) {
         return p;
     }
     int channels = 0;
-    if (max_pixels > 0) {
+    if (max_pixels > 0 || out_header_pixels) {
         int w = 0, h = 0;
-        if (!stbi_info_from_memory(data, size, &w, &h, &channels) || size_t(w) * size_t(h) > max_pixels) return std::nullopt;
+        if (!stbi_info_from_memory(data, size, &w, &h, &channels) || w <= 0 || h <= 0) return std::nullopt;
+        if (max_pixels > 0 && size_t(w) > max_pixels / size_t(h)) {
+            if (out_header_pixels) {
+                const size_t lim = size_t(-1);
+                *out_header_pixels = size_t(w) > lim / size_t(h) ? lim : size_t(w) * size_t(h);
+            }
+            return std::nullopt;
+        }
+        if (out_header_pixels) *out_header_pixels = size_t(w) * size_t(h);
     }
     unsigned char* out = stbi_load_from_memory(data, size, &p.w, &p.h, &channels, 4);
     if (!out) return std::nullopt;
@@ -175,19 +191,80 @@ const LoadedImage* image_get(const std::filesystem::path& path, const std::vecto
     return slot.image ? &*slot.image : nullptr;
 }
 
-const LoadedImage* image_get_data(std::string_view uri, std::string* key) {
+const LoadedImage* image_get_data(std::string_view uri, std::string* key, datauri::ImageBudget* budget,
+                                  bool* budget_exceeded) {
+    if (budget_exceeded) *budget_exceeded = false;
     const std::string k = datauri::key(uri);
     if (key) *key = k;
-    if (auto it = data_cache.find(k); it != data_cache.end()) return it->second ? &*it->second : nullptr;
+    if (budget && budget->is_refused(k)) {
+        if (budget_exceeded) *budget_exceeded = true;
+        return nullptr;
+    }
+    if (auto it = data_cache.find(k); it != data_cache.end()) {
+        if (!it->second) return nullptr;
+        const size_t px = size_t(std::max(0.0f, it->second->w)) * size_t(std::max(0.0f, it->second->h));
+        if (budget && !budget->try_charge(k, px)) {
+            if (budget_exceeded) *budget_exceeded = true;
+            return nullptr;
+        }
+        return &*it->second;
+    }
     std::optional<LoadedImage> result;
     if (const auto data = datauri::parse(uri)) {
-        if (auto px = decode(data->bytes, kMaxDataPixels)) result = upload(*px, {});
-        else trace::log("data: picture (%s, %zu bytes) could not be decoded", data->mime.c_str(), data->bytes.size());
+        size_t cap = kMaxDataPixels;
+        if (budget && budget->limit_pixels > 0) cap = std::min(cap, budget->remaining());
+        size_t header_pixels = 0;
+        if (auto px = decode(data->bytes, cap, &header_pixels)) {
+            const size_t charged_px = size_t(px->w) * size_t(px->h);
+            if (!budget || budget->try_charge(k, charged_px)) {
+                result = upload(*px, {});
+            } else {
+                if (budget_exceeded) *budget_exceeded = true;
+                return nullptr;
+            }
+        } else if (budget && budget->limit_pixels > 0 && header_pixels > budget->remaining() &&
+                   header_pixels <= kMaxDataPixels) {
+            budget->refused.insert(k);
+            if (budget_exceeded) *budget_exceeded = true;
+            trace::log("data: picture (%s, %zu px) exceeds document budget (%zu px left)",
+                       data->mime.c_str(), header_pixels, budget->remaining());
+            return nullptr;  // do not poison global data_cache
+        } else {
+            trace::log("data: picture (%s, %zu bytes) could not be decoded", data->mime.c_str(), data->bytes.size());
+        }
     } else {
         trace::log("data: picture is not a well formed data URI (%zu characters)", uri.size());
     }
     auto& slot = data_cache[k] = result;
     return slot ? &*slot : nullptr;
+}
+
+std::optional<LoadedImage> image_load_once(const std::filesystem::path& path, datauri::ImageBudget& budget, const std::string& key,
+                                           bool* budget_exceeded) {
+    *budget_exceeded = false;
+    const auto bytes = platform::read_file(path);
+    if (!bytes) return std::nullopt;
+    size_t cap = kMaxDataPixels;
+    if (budget.limit_pixels > 0) cap = std::min(cap, budget.remaining());
+    size_t header_pixels = 0;
+    auto px = cap > 0 ? decode(*bytes, cap, &header_pixels) : std::nullopt;
+    if (!px) {
+        if (cap == 0 || (header_pixels > cap && header_pixels <= kMaxDataPixels)) {
+            budget.refused.insert(key);
+            *budget_exceeded = true;
+        }
+        return std::nullopt;
+    }
+    if (!budget.try_charge(key, size_t(px->w) * size_t(px->h))) {
+        *budget_exceeded = true;
+        return std::nullopt;
+    }
+    return upload(*px, {});
+}
+
+void image_free(const LoadedImage& image) {
+    GLuint id = static_cast<GLuint>(image.tex);
+    glDeleteTextures(1, &id);
 }
 
 const LoadedImage* image_get_key(const std::string& key) {

@@ -446,7 +446,49 @@ int main() {
         // Very large files and data files (spec 3).
         check_eq(md::too_large_message("big.csv", 7800047, true), "big.csv is too large to display: 7.8 MB, the limit is 1.0 MB.", "large: Android message");
         check_eq(md::too_large_message("big.csv", 63200000, false), "big.csv is 63.2 MB and may take a long time and a lot of memory to display.", "large: desktop message");
+        check_eq(md::too_large_message("pics.md", 1500000, true, true), "pics.md is too large to display: 1.5 MB of text (excluding embedded images), the limit is 1.0 MB.", "large: Android message excluding images");
+        check_eq(md::too_large_message("pics.md", 63200000, false, true), "pics.md has 63.2 MB of text (excluding embedded images) and may take a long time and a lot of memory to display.", "large: desktop message excluding images");
         check(md::max_file_bytes(true) == 1000000 && md::max_file_bytes(false) == 50000000, "large: per-platform limits");
+
+        // Text-byte counting excludes well-formed embedded data: image payloads (not malformed/code/text).
+        {
+            const std::string payload(120000, 'A');
+            const std::string inl = "![alt](data:image/png;base64," + payload + ")";
+            check(md::count_text_bytes(inl) == inl.size() - payload.size(), "count_text_bytes: inline image");
+            const std::string inl_angle = "![alt](<data:image/png;base64," + payload + "> \"title\")";
+            check(md::count_text_bytes(inl_angle) == inl_angle.size() - payload.size(), "count_text_bytes: inline angle-bracket + title");
+            const std::string inl_nested = "![a [b]](DATA:image/webp;base64," + payload + ")";
+            check(md::count_text_bytes(inl_nested) == inl_nested.size() - payload.size(), "count_text_bytes: nested alt + uppercase DATA:");
+            const std::string ref = "![pic][id]\n\n[id]: data:image/png;base64," + payload + "\n";
+            check(md::count_text_bytes(ref) == ref.size() - payload.size(), "count_text_bytes: reference definition");
+            const std::string ref_nl = "[id]:\ndata:image/jpeg;base64," + payload + " \"t\"\n";
+            check(md::count_text_bytes(ref_nl) == ref_nl.size() - payload.size(), "count_text_bytes: reference def with newline + title");
+            const std::string html_dq = "<img alt=\"x\" src=\"data:image/png;base64," + payload + "\"/>";
+            check(md::count_text_bytes(html_dq) == html_dq.size() - payload.size(), "count_text_bytes: HTML img double-quoted");
+            const std::string html_sq = "<IMG SRC='data:image/webp;base64," + payload + "'>";
+            check(md::count_text_bytes(html_sq) == html_sq.size() - payload.size(), "count_text_bytes: HTML img single-quoted + uppercase");
+            const std::string html_uq = "<img src=data:image/gif;base64," + payload + " alt=x>";
+            check(md::count_text_bytes(html_uq) == html_uq.size() - payload.size(), "count_text_bytes: HTML img unquoted");
+            // Mixed file: mostly images, small text -> under Android 1 MB limit.
+            const std::string mixed = "# Title\n\n" + inl + "\n\n" + ref + "\n" + html_dq + "\n";
+            check(mixed.size() > 360000 && md::count_text_bytes(mixed) < 200, "count_text_bytes: mixed file");
+            // Plain text-heavy file: nothing excluded -> over Android 1 MB limit.
+            const std::string big_text(1100000, 'x');
+            check(md::count_text_bytes(big_text) == big_text.size(), "count_text_bytes: text-heavy unchanged");
+            // Malformed / unclosed / code fence / non-image link: NOT excluded.
+            const std::string no_comma = "![alt](data:image/png;base64" + payload + ")";
+            check(md::count_text_bytes(no_comma) == no_comma.size(), "count_text_bytes: malformed no comma");
+            const std::string unclosed_paren = "![alt](data:image/png;base64," + payload;
+            check(md::count_text_bytes(unclosed_paren) == unclosed_paren.size(), "count_text_bytes: unclosed paren");
+            const std::string unclosed_quote = "<img src=\"data:image/png;base64," + payload + ">";
+            check(md::count_text_bytes(unclosed_quote) == unclosed_quote.size(), "count_text_bytes: unclosed HTML quote");
+            const std::string fenced = "```\n![alt](data:image/png;base64," + payload + ")\n```\n";
+            check(md::count_text_bytes(fenced) == fenced.size(), "count_text_bytes: fenced code block ignored");
+            const std::string non_img_link = "[click](data:text/html;base64," + payload + ")";
+            check(md::count_text_bytes(non_img_link) == non_img_link.size(), "count_text_bytes: inline non-image link ignored");
+            const std::string escaped = "\\![alt](data:image/png;base64," + payload + ")";
+            check(md::count_text_bytes(escaped) == escaped.size(), "count_text_bytes: escaped image ignored");
+        }
         check(md::is_plain_text_path("a/b/Data.CSV") && md::is_plain_text_path("x.tsv") && md::is_plain_text_path("x.log"), "plain: data extensions");
         check(!md::is_plain_text_path("x.md") && !md::is_plain_text_path("x.org") && !md::is_plain_text_path("x.txt") && !md::is_plain_text_path("csv"), "plain: documents are not data");
         const md::Document d = md::parse(md::plain_text_as_markdown("a,b\n1,2\n3,4"));

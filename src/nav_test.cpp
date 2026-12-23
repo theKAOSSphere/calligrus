@@ -106,6 +106,20 @@ static void test_vim() {
         check(m.size() == 2 && m[0].action == Action::FindWordNext && m[1].action == Action::FindWordPrev, "* #");
     }
     check(is(type(v, "gt", t), Action::NextTab) && is(type(v, "2gT", t), Action::PrevTab, 2) && type(v, "gt", t, false).empty(), "gt gT tabs");
+    check(is(type(v, "J", t), Action::PrevTab) && is(type(v, "3K", t), Action::NextTab, 3), "J K: the tab left / right, with a count");
+    check(is(type(v, "<<", t), Action::MoveTabLeft) && is(type(v, "2>>", t), Action::MoveTabRight, 2), "<< 2>>: move the tab");
+    check(type(v, "<", t).empty() && v.pending() == "<", "< waits for a second <");
+    check(is(type(v, "j", t), Action::LineDown) && v.pending().empty(), "< then j: dropped, j scrolls");
+    check(type(v, "><", t).empty() && v.pending() == "<", "> then <: a new prefix");
+    v.reset();
+    type(v, ">", t);
+    t += 1.6;
+    check(type(v, ">", t).empty() && v.pending() == ">", "> expires like g");
+    v.reset();
+    check(is(type(v, "g0", t), Action::FirstTab) && is(type(v, "g$", t), Action::LastTab), "g0 g$: first / last tab");
+    check(is(type(v, "10j", t), Action::LineDown, 10), "a 0 in a count is still a digit");
+    check(is(type(v, "x", t), Action::CloseTab) && is(type(v, "X", t), Action::ReopenTab) && is(type(v, "^", t), Action::PreviousTab), "x X ^");
+    check(type(v, "JKxX^<<>>g0g$", t, false).empty(), "the tab keys are off without vim keys");
     check(is(type(v, "t", t), Action::ThemePicker) && type(v, "t", t, false).empty() && type(v, "T", t).empty(), "t: theme picker (vim keys only), T nothing");
     check(is(type(v, "gt", t), Action::NextTab) && type(v, "3tj", t).size() == 2 && type(v, "gT", t).size() == 1, "gt after t still next tab; a count before t is dropped");
     check(is(type(v, "3H", t), Action::HistoryBack, 3) && is(type(v, "L", t), Action::HistoryForward), "3H L history");
@@ -121,7 +135,7 @@ static void test_vim() {
     check(is(type(v, "j", t), Action::LineDown) && v.pending().empty(), "g then j: prefix dropped, j scrolls");
     check(type(v, "]", t).empty() && v.pending() == "]", "] alone does nothing yet");
     check(is(type(v, "[[", t), Action::PrevHeading), "] then [[: the second [ starts over");
-    check(type(v, "5x", t).empty() && v.pending().empty(), "an unknown key cancels a count");
+    check(type(v, "5z", t).empty() && v.pending().empty(), "an unknown key cancels a count");
     check(is(type(v, "j", t), Action::LineDown, 1), "...so the next j is a single line");
 
     // Timeout: 1.5 s.

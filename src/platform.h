@@ -3,6 +3,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -37,7 +38,9 @@ std::optional<std::filesystem::path> save_pdf_dialog(void* owner, const std::fil
 
 // Run a program (`argv[0]` = its path) and wait for it: its exit code, or -1 if it could not be
 // started. `out` gets what it printed on stdout and stderr. No console window, stdin empty.
-int run_and_capture(const std::vector<std::filesystem::path>& argv, std::string& out);
+// If `on_chunk` is set, it is called live as each chunk of output is read from the pipe.
+int run_and_capture(const std::vector<std::filesystem::path>& argv, std::string& out,
+                    const std::function<void(std::string_view)>& on_chunk = {});
 
 // Replace `path` with `bytes` atomically: write a temporary file next to it,
 // then rename it over the old one (so a crash never leaves half a file).

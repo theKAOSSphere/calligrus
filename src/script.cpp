@@ -58,6 +58,43 @@ bool export_outcome(const std::string& output, size_t& slides, std::string& erro
     return false;
 }
 
+std::optional<ExportProgress> parse_export_progress(std::string_view line) {
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' ' || line.back() == '\t')) line.remove_suffix(1);
+    while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) line.remove_prefix(1);
+    constexpr std::string_view kPrefix = "progress ";
+    if (!line.starts_with(kPrefix)) return std::nullopt;
+    const std::string_view body = line.substr(kPrefix.size());
+    const size_t slash = body.find('/');
+    if (slash == std::string_view::npos || slash == 0 || slash + 1 >= body.size()) return std::nullopt;
+    const std::string_view a = body.substr(0, slash), b = body.substr(slash + 1);
+    auto digits = [](std::string_view s) {
+        return !s.empty() && s.find_first_not_of("0123456789") == std::string_view::npos;
+    };
+    if (!digits(a) || !digits(b)) return std::nullopt;
+    try {
+        const size_t done = size_t(std::stoull(std::string(a)));
+        const size_t total = size_t(std::stoull(std::string(b)));
+        if (total == 0 || done > total) return std::nullopt;
+        return ExportProgress{done, total};
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+void merge_export_progress(std::optional<ExportProgress>& cur, const ExportProgress& next) {
+    if (next.total == 0 || next.done > next.total) return;
+    if (!cur || next.total != cur->total || next.done > cur->done) cur = next;
+}
+
+std::string export_progress_toast(const std::string& name, bool pages, const std::optional<ExportProgress>& progress) {
+    std::string s = "Exporting to " + name + "\xE2\x80\xA6";  // "…"
+    if (progress && progress->total > 0) {
+        s += " " + std::to_string(progress->done) + " of " + std::to_string(progress->total) +
+             (pages ? (progress->total == 1 ? " page" : " pages") : (progress->total == 1 ? " slide" : " slides"));
+    }
+    return s;
+}
+
 std::optional<KeyToken> parse_key_token(const std::string& token) {
     KeyToken k;
     std::string rest = token;
@@ -302,6 +339,8 @@ std::optional<Export> export_args(const std::vector<std::string>& args, std::str
             e.pages = true;
         } else if (a == "--raster") {
             e.raster = true;
+        } else if (a == "--progress") {
+            e.progress = true;
         } else if (a == "--paper") {
             float w = 0, h = 0;
             if (!more) return error = "--paper needs a4 or letter", std::nullopt;

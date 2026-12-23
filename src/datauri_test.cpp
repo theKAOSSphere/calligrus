@@ -86,6 +86,24 @@ int main() {
         check(datauri::key("") != datauri::key(std::string_view("\0", 1)), "key sees the length");
     }
 
+    // --- ImageBudget ---
+    {
+        check(datauri::max_budget_pixels(true) == 32u * 1024 * 1024, "budget: Android is 32 Mpixel");
+        check(datauri::max_budget_pixels(false) == 0, "budget: desktop is unlimited");
+        datauri::ImageBudget b;
+        b.reset(1000);
+        check(b.try_charge("k1", 600), "budget: first image fits");
+        check(b.remaining() == 400, "budget: remaining updated");
+        check(b.try_charge("k1", 600), "budget: re-charging same key is free");
+        check(b.remaining() == 400, "budget: remaining unchanged on duplicate key");
+        check(!b.try_charge("k2", 500), "budget: over-budget image refused");
+        check(b.is_refused("k2"), "budget: refused key remembered");
+        check(b.try_charge("k3", 400), "budget: exact remaining fits");
+        check(b.remaining() == 0, "budget: exhausted");
+        b.reset(0);
+        check(b.try_charge("k4", 100000000), "budget: unlimited accepts large image");
+    }
+
     std::printf(g_fails ? "datauri-test: %d FAILED\n" : "datauri-test: ok\n", g_fails);
     return g_fails ? 1 : 0;
 }

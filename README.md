@@ -47,6 +47,8 @@ Download the archive for your system from the [Releases](../../releases) page, u
 
 The Linux archives are built in `manylinux_2_28` containers and need glibc 2.28 or newer (Debian 10+, Ubuntu 20.04+, RHEL 8+, and anything newer). They link no C++ runtime or graphics library: the window system and OpenGL are loaded from the system when the program starts, so any machine with a working OpenGL 2.1 (or OpenGL ES 2.0) driver runs them.
 
+Android: the app opens a private copy of a document, so pictures linked by a relative path need access to the document's folder. When a document has such pictures, tap "Allow" in the bar under the toolbar and pick the folder; it is remembered for every document in it and its subfolders. Settings has "Forget all" to withdraw the access. Android does not let apps take the Download folder itself or a storage root, so pick a subfolder; Google Drive folders may not be offered.
+
 Termux: Calligrus also runs inside [Termux](https://termux.dev) as an ordinary X11 desktop app (not the APK: this one has the desktop interface, with the mouse and keyboard, and needs [Termux:X11](https://github.com/termux/termux-x11) to show a window). Install the package with `pkg install ./calligrus-<version>-termux-aarch64.deb`, start the X server (`termux-x11 :1 &`), then `DISPLAY=:1 calligrus file.md`. Rendering is GPU-accelerated through `virglrenderer-android` when it is installed, which the package pulls in by default (the `calligrus` command starts its server for you); without it, or with `CALLIGRUS_SOFTWARE=1`, rendering is Mesa's software OpenGL (llvmpipe).
 
 On Windows, `calligrus --register` adds it to "Open with" for `.md` and `.org` files (per user, no admin), and `calligrus --unregister` removes that again.
@@ -55,7 +57,7 @@ On Windows, `calligrus --register` adds it to "Open with" for `.md` and `.org` f
 
 Run `calligrus --register` once. It writes `~/.local/share/applications/calligrus.desktop` (the menu entry that application launchers such as rofi's `drun` list, and that file managers offer under "Open with" for Markdown and Org files) and the icons under `~/.local/share/icons/hicolor`. The entry starts the program by its absolute path, so run `--register` again after moving the binary. `calligrus --unregister` removes exactly those files. Neither changes your default app for `.md`; set that in your desktop's settings.
 
-For a system-wide install, `cmake --install build --component calligrus --prefix /usr/local` puts the program, the entry and the icons under `/usr/local` (see [BUILDING.md](BUILDING.md)). The Linux archives also hold the same entry and icons in `share/`: copy that folder to `~/.local/share` and put `calligrus` on your `PATH`, or use `--register` instead.
+For a system-wide install, `cmake --install build --component calligrus --prefix /usr/local` puts the program, the entry, the icons and the editor plugins under `/usr/local` (see [BUILDING.md](BUILDING.md)). The Linux archives also hold the same entry and icons in `share/`: copy that folder to `~/.local/share` and put `calligrus` on your `PATH`, or use `--register` instead.
 
 To build it yourself, see [BUILDING.md](BUILDING.md).
 
@@ -65,6 +67,7 @@ To build it yourself, see [BUILDING.md](BUILDING.md).
 calligrus notes.md            # open a file (several files open in tabs)
 calligrus --slides talk.md    # start in slides mode
 calligrus --help              # every command-line option
+calligrus --editors-dir       # print the folder of the editor plugins
 ```
 
 The first screen is a short tour of the keys. The most useful ones:
@@ -80,6 +83,9 @@ The first screen is a short tour of the keys. The most useful ones:
 | `m` + letter, `'` + letter | set a mark, jump to it |
 | `Ctrl+O`, `Ctrl+Shift+O` | open a file in a new tab, recent files |
 | `Ctrl+T`, `Ctrl+Tab`, `Ctrl+W` | open a file in a new tab (same as `Ctrl+O`), next tab, close tab |
+| `J` / `K`, `g0` / `g$`, `^` | tab to the left / right, first / last tab, previous tab |
+| `<<` / `>>`, `Ctrl+Shift+PageUp` / `PageDown`, or drag | move the tab |
+| `x`, `X` or `Ctrl+Shift+T` | close the tab, reopen the last closed one |
 | `F5` | slides on / off |
 
 A common shell alias is `calli`:
@@ -122,6 +128,8 @@ A folder that already exists in one of those places is always used. Your own the
 (require 'calligrus)
 (setq calligrus-exe "/path/to/calligrus")
 ```
+
+The editor files (`editors/` below) are next to `calligrus` (or `calligrus.exe`) in the Windows zip and the Linux archives, and in `<prefix>/share/calligrus/editors` when installed (for example `/usr/local/share/calligrus/editors`, or `$PREFIX/share/calligrus/editors` in Termux); `calligrus --editors-dir` prints the folder.
 
 `M-x calligrus-toggle` in a Markdown or Org buffer opens the preview, and `M-x calligrus-stop` closes it. See [editors/emacs/README.org](editors/emacs/README.org) for the options.
 
